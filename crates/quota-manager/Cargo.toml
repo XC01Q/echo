@@ -1,0 +1,12 @@
+[package]
+name = "quota-manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+echo-core.workspace = true
+serde.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/echo-core",
+    "crates/audio-engine",
+    "crates/audio-windows",
+    "crates/audio-linux",
+    "crates/gemini-client",
+    "crates/session-manager",
+    "crates/quota-manager",
+    "crates/screen-capture",
+    "crates/knowledge-base",
+    "crates/secure-storage",
+    "crates/diagnostics",
+    "tests/mock-server",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+async-trait = "0.1"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+base64 = "0.22"
+url = "2.5"
+rand = "0.9"
+rustls = { version = "0.23", features = ["ring"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy", "json", "stream"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+echo-core = { path = "crates/echo-core" }
+audio-engine = { path = "crates/audio-engine" }
+audio-windows = { path = "crates/audio-windows" }
+audio-linux = { path = "crates/audio-linux" }
+gemini-client = { path = "crates/gemini-client" }
+session-manager = { path = "crates/session-manager" }
+quota-manager = { path = "crates/quota-manager" }
+screen-capture = { path = "crates/screen-capture" }
+knowledge-base = { path = "crates/knowledge-base" }
+secure-storage = { path = "crates/secure-storage" }
+diagnostics = { path = "crates/diagnostics" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# NOTE: Do NOT set strip = true here; Tauri AppImage linuxdeploy requires symbols (NO_STRIP=true).

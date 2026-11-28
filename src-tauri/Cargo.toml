@@ -1,0 +1,48 @@
+[package]
+name = "echo-ai"
+version = "0.1.0"
+description = "Echo AI — Real-Time Multimodal Desktop Assistant powered by official Google Gemini API"
+edition = "2024"
+license = "MIT"
+
+[lib]
+name = "echo_ai_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+echo-core.workspace = true
+audio-engine.workspace = true
+gemini-client.workspace = true
+session-manager.workspace = true
+quota-manager.workspace = true
+screen-capture.workspace = true
+knowledge-base.workspace = true
+secure-storage.workspace = true
+diagnostics.workspace = true
+
+tauri = { version = "2", features = ["tray-icon"] }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+base64.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+audio-windows.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+audio-linux.workspace = true
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"

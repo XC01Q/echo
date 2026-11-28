@@ -1,0 +1,15 @@
+[package]
+name = "audio-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+echo-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+audio-engine.workspace = true
+tracing.workspace = true

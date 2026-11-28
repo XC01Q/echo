@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Echo AI
+GenericName=Real-Time AI Assistant
+Comment=Real-time multimodal desktop assistant powered by official Google Gemini API
+Exec=echo-ai
+Icon=echo-ai
+Terminal=false
+Categories=Utility;AudioVideo;Education;
+StartupNotify=true
+StartupWMClass=echo-ai
+Keywords=ai;gemini;audio;transcription;assistant;

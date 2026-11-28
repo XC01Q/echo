@@ -1,0 +1,57 @@
+# Maintainer: Echo AI Contributors
+pkgname=echo-ai
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Real-time multimodal desktop assistant powered by official Google Gemini Live API"
+arch=('x86_64')
+url="https://github.com/echo-ai/echo-ai"
+license=('MIT')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'libsoup3'
+  'cairo'
+  'gdk-pixbuf2'
+  'glib2'
+  'pango'
+  'hicolor-icon-theme'
+  'libappindicator-gtk3'
+  'pipewire'
+  'pipewire-pulse'
+  'alsa-lib'
+  'dbus'
+)
+optdepends=(
+  'xdg-desktop-portal: Wayland screen capture and global shortcuts'
+  'xdg-desktop-portal-gnome: GNOME Wayland portal backend'
+  'gnome-keyring: Secret Service API key storage'
+)
+makedepends=(
+  'cargo'
+  'rust'
+  'nodejs'
+  'npm'
+  'clang'
+  'pkgconf'
+  'base-devel'
+)
+options=('!strip')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export NO_STRIP=true
+  npm ci
+  npm run build
+  cargo build --release --manifest-path src-tauri/Cargo.toml
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 "target/release/echo-ai" "$pkgdir/usr/bin/echo-ai"
+  install -Dm644 "packaging/linux/echo-ai.desktop" "$pkgdir/usr/share/applications/echo-ai.desktop"
+  install -Dm644 "src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/echo-ai.png"
+  install -Dm644 "src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/echo-ai.png"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

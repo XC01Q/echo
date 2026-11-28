@@ -1,0 +1,67 @@
+# Echo AI — .gitignore
+
+# Secrets, API keys, and local env
+.env
+.env.*
+*.key
+*.pem
+*api_key*
+*apikey*
+*secrets*
+
+# User data, databases, recordings, and private diagnostics
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.wav
+*.pcm
+*.raw
+*.mp3
+*.ogg
+*.flac
+user_docs/
+recordings/
+private_diagnostics/
+diagnostics/reports/
+*.diag.json
+
+# Rust / Cargo
+/target/
+**/target/
+src-tauri/gen/schemas/
+src-tauri/target/
+
+# Node / Frontend
+node_modules/
+**/node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# IDE & OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Build artifacts
+*.exe
+*.msi
+*.AppImage
+*.deb
+*.rpm
+*.pkg.tar.zst
+*.log
+release-artifacts/
+SHA256SUMS.txt
+
+# Internal orchestration & task scratchpads
+.orchestra/
+TASKS.md
