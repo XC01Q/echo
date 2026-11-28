@@ -18,7 +18,7 @@ env:
 jobs:
   frontend:
     name: Frontend (Typecheck, Test, Build)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -48,8 +48,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libssl-dev libasound2-dev pkg-config
+            build-essential cmake pkg-config clang libclang-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libasound2-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+            libwayland-dev libgbm-dev libdrm-dev libegl1-mesa-dev \
+            libxcb1-dev libxcb-randr0-dev libxcb-render0-dev libxcb-shm0-dev
+      - name: Verify Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          clang --version
+          cmake --version
+          pkg-config --version
+          for mod in \
+            libpipewire-0.3 libspa-0.2 dbus-1 \
+            wayland-client wayland-server wayland-egl gbm libdrm egl \
+            xcb xcb-randr xcb-render xcb-shm \
+            webkit2gtk-4.1 gtk+-3.0 libsoup-3.0 ayatana-appindicator3-0.1 librsvg-2.0 \
+            openssl alsa; do
+            ver=$(pkg-config --modversion "$mod")
+            echo "$mod: $ver"
+          done
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -68,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -83,8 +102,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libssl-dev libasound2-dev pkg-config patchelf
+            build-essential cmake pkg-config patchelf clang libclang-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libasound2-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+            libwayland-dev libgbm-dev libdrm-dev libegl1-mesa-dev \
+            libxcb1-dev libxcb-randr0-dev libxcb-render0-dev libxcb-shm0-dev
+      - name: Verify Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          clang --version
+          cmake --version
+          pkg-config --version
+          for mod in \
+            libpipewire-0.3 libspa-0.2 dbus-1 \
+            wayland-client wayland-server wayland-egl gbm libdrm egl \
+            xcb xcb-randr xcb-render xcb-shm \
+            webkit2gtk-4.1 gtk+-3.0 libsoup-3.0 ayatana-appindicator3-0.1 librsvg-2.0 \
+            openssl alsa; do
+            ver=$(pkg-config --modversion "$mod")
+            echo "$mod: $ver"
+          done
       - run: npm ci
       - name: Build Windows NSIS installer
         if: runner.os == 'Windows'
@@ -111,11 +149,11 @@ jobs:
             }
             Write-Host "Verified Windows artifact: $($inst.Name) ($($inst.Length) bytes)"
           }
-      # NOTE: Building the AppImage on ubuntu-22.04 verifies compilation and
-      # AppImage packaging against baseline glibc only. It does NOT constitute
+      # NOTE: Building the AppImage on ubuntu-24.04 verifies compilation and
+      # AppImage packaging against baseline glibc 2.39+ only. It does NOT constitute
       # full Wayland/PipeWire/WebKitGTK runtime verification, which requires an
       # interactive Linux desktop session.
-      - name: Build Linux AppImage (baseline glibc on ubuntu-22.04)
+      - name: Build Linux AppImage (baseline glibc on ubuntu-24.04)
         if: runner.os == 'Linux'
         env:
           NO_STRIP: 'true'

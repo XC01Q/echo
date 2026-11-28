@@ -16,10 +16,15 @@ depends=(
   'pango'
   'hicolor-icon-theme'
   'libappindicator-gtk3'
+  'librsvg'
   'pipewire'
   'pipewire-pulse'
   'alsa-lib'
   'dbus'
+  'wayland'
+  'mesa'
+  'libdrm'
+  'libxcb'
 )
 optdepends=(
   'xdg-desktop-portal: Wayland screen capture and global shortcuts'
@@ -32,6 +37,7 @@ makedepends=(
   'nodejs'
   'npm'
   'clang'
+  'cmake'
   'pkgconf'
   'base-devel'
 )

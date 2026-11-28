@@ -14,14 +14,20 @@ This guide covers setting up a local development environment, running the offlin
   - **PowerShell Note:** If Windows execution policy blocks `npm.ps1`, invoke `npm.cmd` instead (e.g., `npm.cmd install`, `npm.cmd run build`).
 - **Arch Linux:**
   ```bash
-  sudo pacman -S --needed webkit2gtk-4.1 gtk3 libsoup3 libappindicator-gtk3 \
-    pipewire pipewire-pulse wireplumber alsa-lib dbus clang pkgconf base-devel
+  sudo pacman -S --needed webkit2gtk-4.1 gtk3 libsoup3 libappindicator-gtk3 librsvg \
+    pipewire pipewire-pulse wireplumber alsa-lib dbus \
+    wayland mesa libdrm libxcb \
+    clang cmake pkgconf base-devel
   ```
-- **Ubuntu / Debian (`22.04+`):**
+- **Ubuntu / Debian (`24.04+`, PipeWire `>= 1.0`):**
   ```bash
   sudo apt-get update && sudo apt-get install -y \
-    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-    librsvg2-dev libssl-dev libasound2-dev pkg-config patchelf
+    build-essential cmake pkg-config patchelf clang libclang-dev \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+    libssl-dev libasound2-dev \
+    libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+    libwayland-dev libgbm-dev libdrm-dev libegl1-mesa-dev \
+    libxcb1-dev libxcb-randr0-dev libxcb-render0-dev libxcb-shm0-dev
   ```
 
 ---
@@ -73,7 +79,7 @@ cargo test -p session-manager
 npm.cmd run build
 npx.cmd tauri build --bundles nsis
 ```
-Output installer: `target/release/bundle/nsis/Echo AI_0.1.0_x64-setup.exe`.
+Output installer: `target/release/bundle/nsis/Echo AI_0.1.1_x64-setup.exe`.
 
 ### Linux x86_64 (AppImage)
 `NO_STRIP=true` is required because `linuxdeploy` expects debug symbols during AppImage bundling (see `Cargo.toml` `[profile.release]`):
