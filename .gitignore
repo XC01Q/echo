@@ -2,6 +2,7 @@
 
 # Secrets, API keys, and local env
 .env
+.env.local
 .env.*
 *.key
 *.pem
@@ -13,8 +14,7 @@
 *.db
 *.db-shm
 *.db-wal
-*.sqlite
-*.sqlite3
+*.sqlite*
 *.wav
 *.pcm
 *.raw
@@ -26,8 +26,10 @@ recordings/
 private_diagnostics/
 diagnostics/reports/
 *.diag.json
+*.dmp
 
 # Rust / Cargo
+target/
 /target/
 **/target/
 src-tauri/gen/schemas/
@@ -37,6 +39,7 @@ src-tauri/target/
 node_modules/
 **/node_modules/
 dist/
+**/dist/
 dist-ssr/
 .vite/
 *.local
@@ -51,7 +54,7 @@ dist-ssr/
 Thumbs.db
 desktop.ini
 
-# Build artifacts
+# Build artifacts & logs
 *.exe
 *.msi
 *.AppImage
@@ -59,6 +62,7 @@ desktop.ini
 *.rpm
 *.pkg.tar.zst
 *.log
+logs/
 release-artifacts/
 SHA256SUMS.txt
 

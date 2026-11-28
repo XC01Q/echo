@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" fill="none">
+  <defs>
+    <linearGradient id="sp-bg" x1="0" y1="0" x2="1280" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d0f13"/>
+      <stop offset="50%" stop-color="#11141c"/>
+      <stop offset="100%" stop-color="#14171f"/>
+    </linearGradient>
+    <radialGradient id="sp-glow-center" cx="28%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#8b5cf6" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0d0f13" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sp-glow-corner" cx="85%" cy="18%" r="40%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0d0f13" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="sp-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" stroke="#94a3b8" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="sp-mark-bg" x1="0" y1="0" x2="220" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171b26"/>
+      <stop offset="100%" stop-color="#0d0f13"/>
+    </linearGradient>
+    <linearGradient id="sp-mark-border" x1="0" y1="0" x2="220" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="sp-inner" x1="170" y1="170" x2="342" y2="342" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a5b4fc"/>
+      <stop offset="100%" stop-color="#c4b5fd"/>
+    </linearGradient>
+    <linearGradient id="sp-outer" x1="120" y1="130" x2="392" y2="382" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="640" fill="url(#sp-bg)"/>
+  <rect width="1280" height="640" fill="url(#sp-grid)"/>
+  <rect width="1280" height="640" fill="url(#sp-glow-center)"/>
+  <rect width="1280" height="640" fill="url(#sp-glow-corner)"/>
+
+  <!-- Subtle outer frame -->
+  <rect x="24" y="24" width="1232" height="592" rx="24" stroke="#94a3b8" stroke-opacity="0.12" stroke-width="1.5"/>
+
+  <!-- Left: Echo AI Mark -->
+  <g transform="translate(116, 210)">
+    <rect x="0" y="0" width="220" height="220" rx="50" fill="url(#sp-mark-bg)"/>
+    <rect x="2" y="2" width="216" height="216" rx="48" stroke="url(#sp-mark-border)" stroke-width="4"/>
+    <g transform="scale(0.4296875)">
+      <path d="M 171.04 364.75 A 138 138 0 0 1 171.04 147.25" stroke="url(#sp-outer)" stroke-width="26" stroke-linecap="round"/>
+      <path d="M 340.96 147.25 A 138 138 0 0 1 340.96 364.75" stroke="url(#sp-outer)" stroke-width="26" stroke-linecap="round"/>
+      <path d="M 199.04 314.99 A 82 82 0 0 1 199.04 197.01" stroke="url(#sp-inner)" stroke-width="26" stroke-linecap="round"/>
+      <path d="M 312.96 197.01 A 82 82 0 0 1 312.96 314.99" stroke="url(#sp-inner)" stroke-width="26" stroke-linecap="round"/>
+      <circle cx="256" cy="256" r="28" fill="#f1f5f9"/>
+    </g>
+  </g>
+
+  <!-- Right: Typography -->
+  <text x="392" y="280" fill="#f1f5f9" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="88" font-weight="700" letter-spacing="-0.03em">Echo AI</text>
+  <text x="394" y="344" fill="#94a3b8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="32" font-weight="400" letter-spacing="-0.01em">Real-Time Multimodal AI Desktop Assistant</text>
+
+  <!-- Feature pills -->
+  <g transform="translate(394, 390)">
+    <rect x="0" y="0" width="136" height="42" rx="21" fill="#1c202b" stroke="#6366f1" stroke-opacity="0.4" stroke-width="1.5"/>
+    <text x="68" y="26.5" text-anchor="middle" fill="#a5b4fc" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="500">Live Voice</text>
+
+    <rect x="152" y="0" width="174" height="42" rx="21" fill="#1c202b" stroke="#8b5cf6" stroke-opacity="0.4" stroke-width="1.5"/>
+    <text x="239" y="26.5" text-anchor="middle" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="500">Screen Context</text>
+
+    <rect x="342" y="0" width="174" height="42" rx="21" fill="#1c202b" stroke="#94a3b8" stroke-opacity="0.25" stroke-width="1.5"/>
+    <text x="429" y="26.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="500">Bring Your Key</text>
+
+    <rect x="532" y="0" width="166" height="42" rx="21" fill="#1c202b" stroke="#6366f1" stroke-opacity="0.3" stroke-width="1.5"/>
+    <text x="615" y="26.5" text-anchor="middle" fill="#a5b4fc" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="500">Tauri + Rust</text>
+  </g>
+</svg>

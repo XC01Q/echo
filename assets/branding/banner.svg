@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" fill="none">
+  <defs>
+    <linearGradient id="banner-bg" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d0f13"/>
+      <stop offset="55%" stop-color="#11141c"/>
+      <stop offset="100%" stop-color="#14171f"/>
+    </linearGradient>
+    <radialGradient id="banner-glow-left" cx="20%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#8b5cf6" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0d0f13" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="banner-glow-right" cx="88%" cy="25%" r="40%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0d0f13" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="subtle-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" stroke="#94a3b8" stroke-opacity="0.05" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="mark-bg" x1="0" y1="0" x2="156" y2="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171b26"/>
+      <stop offset="100%" stop-color="#0d0f13"/>
+    </linearGradient>
+    <linearGradient id="mark-border" x1="0" y1="0" x2="156" y2="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="b-inner" x1="170" y1="170" x2="342" y2="342" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a5b4fc"/>
+      <stop offset="100%" stop-color="#c4b5fd"/>
+    </linearGradient>
+    <linearGradient id="b-outer" x1="120" y1="130" x2="392" y2="382" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="accent-line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0"/>
+      <stop offset="35%" stop-color="#6366f1" stop-opacity="0.6"/>
+      <stop offset="65%" stop-color="#8b5cf6" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1200" height="320" rx="16" fill="url(#banner-bg)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#subtle-grid)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#banner-glow-left)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#banner-glow-right)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="15" stroke="#94a3b8" stroke-opacity="0.14" stroke-width="1"/>
+
+  <!-- Decorative subtle waveform on far right -->
+  <g opacity="0.18" stroke="#8b5cf6" stroke-width="2" stroke-linecap="round">
+    <line x1="990" y1="138" x2="990" y2="182"/>
+    <line x1="1006" y1="118" x2="1006" y2="202"/>
+    <line x1="1022" y1="96" x2="1022" y2="224"/>
+    <line x1="1038" y1="124" x2="1038" y2="196"/>
+    <line x1="1054" y1="84" x2="1054" y2="236"/>
+    <line x1="1070" y1="110" x2="1070" y2="210"/>
+    <line x1="1086" y1="132" x2="1086" y2="188"/>
+    <line x1="1102" y1="104" x2="1102" y2="216"/>
+    <line x1="1118" y1="128" x2="1118" y2="192"/>
+    <line x1="1134" y1="144" x2="1134" y2="176"/>
+  </g>
+
+  <!-- Echo AI Mark -->
+  <g transform="translate(88, 82)">
+    <rect x="0" y="0" width="156" height="156" rx="36" fill="url(#mark-bg)"/>
+    <rect x="1.5" y="1.5" width="153" height="153" rx="34.5" stroke="url(#mark-border)" stroke-width="3"/>
+    <g transform="scale(0.3046875)">
+      <path d="M 171.04 364.75 A 138 138 0 0 1 171.04 147.25" stroke="url(#b-outer)" stroke-width="26" stroke-linecap="round"/>
+      <path d="M 340.96 147.25 A 138 138 0 0 1 340.96 364.75" stroke="url(#b-outer)" stroke-width="26" stroke-linecap="round"/>
+      <path d="M 199.04 314.99 A 82 82 0 0 1 199.04 197.01" stroke="url(#b-inner)" stroke-width="26" stroke-linecap="round"/>
+      <path d="M 312.96 197.01 A 82 82 0 0 1 312.96 314.99" stroke="url(#b-inner)" stroke-width="26" stroke-linecap="round"/>
+      <circle cx="256" cy="256" r="28" fill="#f1f5f9"/>
+    </g>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="284" y="152" fill="#f1f5f9" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="60" font-weight="700" letter-spacing="-0.03em">Echo AI</text>
+  <text x="286" y="198" fill="#94a3b8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="24" font-weight="400" letter-spacing="-0.01em">Real-Time Multimodal AI Desktop Assistant</text>
+
+  <!-- Minimalist tech pills -->
+  <g transform="translate(286, 224)">
+    <rect x="0" y="0" width="94" height="30" rx="15" fill="#1c202b" stroke="#6366f1" stroke-opacity="0.35"/>
+    <text x="47" y="19.5" text-anchor="middle" fill="#a5b4fc" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="500">Live Voice</text>
+
+    <rect x="106" y="0" width="122" height="30" rx="15" fill="#1c202b" stroke="#8b5cf6" stroke-opacity="0.35"/>
+    <text x="167" y="19.5" text-anchor="middle" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="500">Screen Context</text>
+
+    <rect x="240" y="0" width="132" height="30" rx="15" fill="#1c202b" stroke="#94a3b8" stroke-opacity="0.22"/>
+    <text x="306" y="19.5" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="500">Bring Your Key</text>
+  </g>
+
+  <rect x="120" y="317" width="960" height="2" fill="url(#accent-line)"/>
+</svg>
