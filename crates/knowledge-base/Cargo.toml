@@ -13,5 +13,5 @@ serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
