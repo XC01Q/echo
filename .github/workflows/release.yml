@@ -1,0 +1,216 @@
+name: Echo AI Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-version:
+    name: Verify Tag & Manifest Versions
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+      version: ${{ steps.vars.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify git tag matches Cargo.toml, src-tauri/Cargo.toml, package.json, and tauri.conf.json
+        id: vars
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          if [ "$TAG" = "$VERSION" ]; then
+            echo "Error: Release tag '$TAG' must start with 'v' (e.g. v0.1.0)"
+            exit 1
+          fi
+
+          python3 - <<PY
+          import json
+          import re
+          import sys
+
+          expected = "${VERSION}"
+
+          with open("package.json", "r", encoding="utf-8") as f:
+              pkg_ver = json.load(f)["version"]
+
+          with open("src-tauri/tauri.conf.json", "r", encoding="utf-8") as f:
+              tauri_ver = json.load(f)["version"]
+
+          def read_cargo_version(path: str) -> str:
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+              if not m:
+                  raise RuntimeError(f"Could not find version in {path}")
+              return m.group(1)
+
+          root_cargo_ver = read_cargo_version("Cargo.toml")
+          tauri_cargo_ver = read_cargo_version("src-tauri/Cargo.toml")
+
+          versions = {
+              "package.json": pkg_ver,
+              "src-tauri/tauri.conf.json": tauri_ver,
+              "Cargo.toml": root_cargo_ver,
+              "src-tauri/Cargo.toml": tauri_cargo_ver,
+          }
+          mismatches = {k: v for k, v in versions.items() if v != expected}
+          if mismatches:
+              print(f"Version mismatch against tag '{expected}': {mismatches}")
+              sys.exit(1)
+
+          print(f"All manifest versions match tag {expected}: {versions}")
+          PY
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Test & Build Windows x64 NSIS
+    needs: verify-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Build Windows NSIS installer
+        run: npx tauri build --bundles nsis
+      - name: Stage Windows release artifact and verify checksum script
+        shell: pwsh
+        env:
+          TAG: ${{ needs.verify-version.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $nsis = Get-ChildItem "target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if (-not $nsis) {
+            throw "No NSIS installer produced"
+          }
+          $dest = "dist-release/EchoAI-$($env:TAG)-Windows-x64-Setup.exe"
+          Copy-Item $nsis.FullName $dest -Force
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/generate-checksums.ps1 -ArtifactDir dist-release -OutputFile dist-release/SHA256SUMS.windows.txt
+          Get-Content dist-release/SHA256SUMS.windows.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release/EchoAI-*-Windows-x64-Setup.exe
+
+  build-linux:
+    name: Test & Build Linux AppImage (Experimental)
+    needs: verify-version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev libasound2-dev pkg-config patchelf
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # NOTE: CI AppImage build on ubuntu-22.04 does not replace real Wayland/PipeWire runtime testing.
+      - name: Build Linux AppImage
+        env:
+          NO_STRIP: 'true'
+        run: npx tauri build --bundles appimage
+      - name: Stage Linux release artifact
+        env:
+          TAG: ${{ needs.verify-version.outputs.tag }}
+        run: |
+          mkdir -p dist-release
+          APPIMAGE=$(ls target/release/bundle/appimage/*.AppImage | head -n 1)
+          if [ -z "$APPIMAGE" ]; then
+            echo "No AppImage produced"
+            exit 1
+          fi
+          cp "$APPIMAGE" "dist-release/EchoAI-${TAG}-Linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-release/EchoAI-*-Linux-x86_64.AppImage
+
+  release:
+    name: Create Draft GitHub Release
+    needs: [verify-version, build-windows, build-linux]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Compute SHA256SUMS.txt
+        working-directory: artifacts
+        run: |
+          sha256sum EchoAI-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Write release notes
+        env:
+          TAG: ${{ needs.verify-version.outputs.tag }}
+        run: |
+          cat <<EOF > release-notes.md
+          ## Echo AI ${TAG}
+
+          ### Downloads
+          - **Windows (x64 Installer):** \`EchoAI-${TAG}-Windows-x64-Setup.exe\`
+          - **Linux (x86_64 AppImage — Experimental):** \`EchoAI-${TAG}-Linux-x86_64.AppImage\`
+          - **Checksums:** \`SHA256SUMS.txt\`
+
+          > [!NOTE]
+          > **Windows SmartScreen Notice:** This Windows installer is currently **unsigned** (no Authenticode code-signing certificate). Windows Defender SmartScreen may display an *"Unknown publisher"* warning when launching the installer. Verify the SHA-256 hash against \`SHA256SUMS.txt\` before proceeding.
+
+          > [!WARNING]
+          > **Experimental Linux Support:** The Linux AppImage is provided as an experimental build targeting baseline glibc (\`ubuntu-22.04\`). Wayland/PipeWire audio and screen-capture behavior may vary across distributions and desktop compositors.
+
+          ### Verify Checksums
+          \`\`\`sh
+          sha256sum -c SHA256SUMS.txt
+          \`\`\`
+          On Windows PowerShell:
+          \`\`\`powershell
+          Get-FileHash .\EchoAI-${TAG}-Windows-x64-Setup.exe -Algorithm SHA256
+          \`\`\`
+          EOF
+      - name: Create Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          body_path: release-notes.md
+          files: |
+            artifacts/EchoAI-*-Windows-x64-Setup.exe
+            artifacts/EchoAI-*-Linux-x86_64.AppImage
+            artifacts/SHA256SUMS.txt
