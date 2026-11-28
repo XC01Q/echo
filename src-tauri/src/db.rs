@@ -1,10 +1,10 @@
-use chrono::Utc;
 use echo_core::{
     AppMode, AppSettings, ConversationTurn, EchoError, Result, SessionRecord, UsageSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// Thread-safe SQLite database handle (non-secret app state, sessions, turns, and usage counters).
@@ -109,7 +109,7 @@ impl AppDatabase {
         let json = serde_json::to_string(settings).map_err(|e| EchoError::Storage {
             message: format!("Failed to serialize settings: {e}"),
         })?;
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let guard = self.conn.lock().expect("db lock");
         guard
             .execute(
@@ -147,7 +147,7 @@ impl AppDatabase {
         let json = serde_json::to_string(snapshot).map_err(|e| EchoError::Storage {
             message: format!("Failed to serialize usage snapshot: {e}"),
         })?;
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let guard = self.conn.lock().expect("db lock");
         guard
             .execute(
@@ -168,7 +168,7 @@ impl AppDatabase {
         model_id: impl Into<String>,
         workspace_id: Option<String>,
     ) -> Result<SessionRecord> {
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let mode_json =
             serde_json::to_string(&mode).unwrap_or_else(|_| "\"auto_answer\"".to_string());
         let mode_str = mode_json.trim_matches('"').to_string();
@@ -203,7 +203,7 @@ impl AppDatabase {
         duration_secs: u64,
         total_tokens: u64,
     ) -> Result<()> {
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let guard = self.conn.lock().expect("db lock");
         guard
             .execute(
@@ -223,7 +223,7 @@ impl AppDatabase {
         content: &str,
         detected_question: Option<String>,
     ) -> Result<ConversationTurn> {
-        let now = Utc::now().timestamp();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         let turn = ConversationTurn {
             id: Uuid::new_v4().to_string(),
             session_id: session_id.to_string(),

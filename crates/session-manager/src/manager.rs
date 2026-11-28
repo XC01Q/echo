@@ -1,11 +1,11 @@
 use crate::fsm::{SessionFsm, compute_backoff_with_jitter, is_retryable_error};
-use chrono::Utc;
 use echo_core::{
     AppSettings, AudioFrame, EchoError, GEMINI_LIVE_WS_URL, LiveEvent, PromptContext, SessionState,
     SystemPromptBuilder, UsageSnapshot,
 };
 use gemini_client::{ClientMessage, LiveClient, LiveClientConfig, LiveServerEvent, SecretString};
 use std::time::{Duration, Instant};
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -479,7 +479,10 @@ impl LiveSessionManager {
                                         let _ = event_tx.send(LiveEvent::InputTranscript {
                                             text,
                                             is_final: in_tr.finished.unwrap_or(false),
-                                            timestamp_ms: Utc::now().timestamp_millis(),
+                                            timestamp_ms: (OffsetDateTime::now_utc()
+                                                .unix_timestamp_nanos()
+                                                / 1_000_000)
+                                                as i64,
                                         }).await;
                                     }
 
