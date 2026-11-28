@@ -23,22 +23,29 @@ jobs:
     name: Secret Scan (Gitleaks)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install and run Gitleaks CLI
         env:
           GITLEAKS_VERSION: 8.24.2
         run: |
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
-          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          CHECKSUMS="gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          BASE_URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -sSfL "${BASE_URL}/${TARBALL}" -o "/tmp/${TARBALL}"
+          curl -sSfL "${BASE_URL}/${CHECKSUMS}" -o "/tmp/${CHECKSUMS}"
+          grep -E "  ${TARBALL}$" "/tmp/${CHECKSUMS}" > /tmp/gitleaks.sha256
+          test -s /tmp/gitleaks.sha256
+          (cd /tmp && sha256sum -c gitleaks.sha256)
+          tar -xzf "/tmp/${TARBALL}" -C /tmp gitleaks
           /tmp/gitleaks detect --source . --verbose --redact
 
   rust-audit:
     name: Rust Security Audit & License Check
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-audit
@@ -99,8 +106,8 @@ jobs:
     name: Frontend Dependency Audit
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
