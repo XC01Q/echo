@@ -1,0 +1,101 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Echo AI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy & Security Warning:** Never include API keys, access tokens, private conversations, personal documents, or sensitive information in GitHub issues.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version
+      description: Version of Echo AI you are running (e.g., 0.1.0).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Wayland)
+        - Linux (X11)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: audio_source
+    attributes:
+      label: Audio Source
+      description: Which audio input/capture source was active when the issue occurred?
+      options:
+        - System Audio (Loopback)
+        - Microphone
+        - Both (System Audio + Microphone)
+        - None / Text-only
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Gemini Model
+      description: Which Gemini model was selected in settings?
+      placeholder: "e.g. gemini-2.5-flash"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps to reproduce the behavior.
+      placeholder: |
+        1. Open Echo AI
+        2. Start a session with...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: What actually happened (include error codes/messages if any, without sensitive data).
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Anonymized Diagnostics
+      description: |
+        Optional: Paste anonymized diagnostics/logs exported from Echo AI.
+        Verify that no API keys, tokens, transcripts, or file paths containing personal data remain before submitting.
+      render: text
+    validations:
+      required: false

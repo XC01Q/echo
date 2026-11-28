@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 112" width="420" height="112" fill="none">
+  <defs>
+    <linearGradient id="logo-bg" x1="12" y1="12" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171b26"/>
+      <stop offset="100%" stop-color="#0d0f13"/>
+    </linearGradient>
+    <linearGradient id="logo-border" x1="12" y1="12" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="logo-inner" x1="36" y1="36" x2="76" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a5b4fc"/>
+      <stop offset="100%" stop-color="#c4b5fd"/>
+    </linearGradient>
+    <linearGradient id="logo-outer" x1="26" y1="26" x2="86" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="ai-pill-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Mark (scaled 96x96 centered at 56,56) -->
+  <rect x="10" y="10" width="92" height="92" rx="22" fill="url(#logo-bg)"/>
+  <rect x="11" y="11" width="90" height="90" rx="21" stroke="url(#logo-border)" stroke-width="2"/>
+
+  <g transform="translate(8, 8) scale(0.1875)">
+    <path d="M 171.04 364.75 A 138 138 0 0 1 171.04 147.25" stroke="url(#logo-outer)" stroke-width="26" stroke-linecap="round"/>
+    <path d="M 340.96 147.25 A 138 138 0 0 1 340.96 364.75" stroke="url(#logo-outer)" stroke-width="26" stroke-linecap="round"/>
+    <path d="M 199.04 314.99 A 82 82 0 0 1 199.04 197.01" stroke="url(#logo-inner)" stroke-width="26" stroke-linecap="round"/>
+    <path d="M 312.96 197.01 A 82 82 0 0 1 312.96 314.99" stroke="url(#logo-inner)" stroke-width="26" stroke-linecap="round"/>
+    <circle cx="256" cy="256" r="28" fill="#f1f5f9"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="124" y="69" fill="#f1f5f9" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="46" font-weight="700" letter-spacing="-0.03em">Echo</text>
+  <rect x="244" y="34" width="46" height="34" rx="8" fill="url(#ai-pill-grad)" fill-opacity="0.16" stroke="url(#ai-pill-grad)" stroke-opacity="0.45" stroke-width="1.5"/>
+  <text x="267" y="57.5" text-anchor="middle" fill="#a5b4fc" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="700" letter-spacing="0.04em">AI</text>
+</svg>

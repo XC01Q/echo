@@ -5,12 +5,19 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   frontend:
-    name: Frontend (Typecheck, Lint, Test, Build)
+    name: Frontend (Typecheck, Test, Build)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -24,8 +31,9 @@ jobs:
       - run: npm run build
 
   rust-checks:
-    name: Rust (Format, Clippy, Workspace Tests)
+    name: Rust (Format, Clippy, Workspace Tests - ${{ matrix.os }})
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
@@ -49,8 +57,9 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Runs offline mock-server tests; no Gemini API key is required.
+      - run: cargo test --workspace --locked
 
   build-bundles:
     name: Build Desktop Bundles (${{ matrix.os }})
@@ -79,6 +88,32 @@ jobs:
       - name: Build Windows NSIS installer
         if: runner.os == 'Windows'
         run: npx tauri build --bundles nsis
+      - name: Windows binary and bundle smoke check
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Item "target/release/echo-ai.exe" -ErrorAction Stop
+          if ($exe.Length -lt 102400) {
+            throw "Unexpectedly small binary: $($exe.Length) bytes"
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+            throw "echo-ai.exe does not have a valid PE MZ header"
+          }
+          $installers = Get-ChildItem "target/release/bundle/nsis/*.exe" -ErrorAction Stop
+          if ($installers.Count -eq 0) {
+            throw "No NSIS installer found in target/release/bundle/nsis/"
+          }
+          foreach ($inst in $installers) {
+            if ($inst.Length -lt 102400) {
+              throw "Unexpectedly small NSIS installer: $($inst.Name) ($($inst.Length) bytes)"
+            }
+            Write-Host "Verified Windows artifact: $($inst.Name) ($($inst.Length) bytes)"
+          }
+      # NOTE: Building the AppImage on ubuntu-22.04 verifies compilation and
+      # AppImage packaging against baseline glibc only. It does NOT constitute
+      # full Wayland/PipeWire/WebKitGTK runtime verification, which requires an
+      # interactive Linux desktop session.
       - name: Build Linux AppImage (baseline glibc on ubuntu-22.04)
         if: runner.os == 'Linux'
         env:

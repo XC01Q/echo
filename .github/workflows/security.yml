@@ -1,0 +1,108 @@
+name: Security & Compliance
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install and run Gitleaks CLI
+        env:
+          GITLEAKS_VERSION: 8.24.2
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks detect --source . --verbose --redact
+
+  rust-audit:
+    name: Rust Security Audit & License Check
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Run cargo audit
+        run: cargo audit
+      - name: Verify Rust dependency licenses (no copyleft GPL/AGPL)
+        run: |
+          cargo metadata --format-version 1 --locked > /tmp/cargo-metadata.json
+          python3 - <<'PY'
+          import json
+          import re
+          import sys
+
+          with open("/tmp/cargo-metadata.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          permissive_tokens = {
+              "MIT", "APACHE-2.0", "BSD-2-CLAUSE", "BSD-3-CLAUSE",
+              "ISC", "ZLIB", "BSL-1.0", "UNLICENSE", "CC0-1.0",
+              "0BSD", "MPL-2.0", "UNICODE-3.0", "UNICODE-DFS-2016",
+              "CDLA-PERMISSIVE-2.0",
+          }
+          disallowed_re = re.compile(r"(^|[^A-Z0-9])(A?GPL|SSPL|BUSL)", re.IGNORECASE)
+
+          violations = []
+          for pkg in data.get("packages", []):
+              if pkg.get("source") is None:
+                  continue
+              name = pkg["name"]
+              version = pkg["version"]
+              lic = (pkg.get("license") or "").strip()
+              if not lic:
+                  if pkg.get("license_file"):
+                      continue
+                  violations.append(f"{name}@{version}: missing license metadata")
+                  continue
+              if disallowed_re.search(lic):
+                  # Allow dual-licensed crates if a permissive option is also offered (e.g. "MIT OR GPL-3.0")
+                  parts = [p.strip().upper() for p in re.split(r"\s+OR\s+", lic)]
+                  has_permissive = any(
+                      any(tok in part for tok in permissive_tokens) and not disallowed_re.search(part)
+                      for part in parts
+                  )
+                  if not has_permissive:
+                      violations.append(f"{name}@{version}: disallowed license '{lic}'")
+
+          if violations:
+              print("License compliance check failed:")
+              for v in violations:
+                  print(f"  - {v}")
+              sys.exit(1)
+
+          print(f"License compliance check passed across {len(data.get('packages', []))} packages.")
+          PY
+
+  npm-audit:
+    name: Frontend Dependency Audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high

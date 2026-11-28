@@ -19,4 +19,7 @@ npx tauri build --bundles nsis
 - Executable: `target/release/echo-ai.exe`
 - NSIS Installer (`currentUser`): `target/release/bundle/nsis/Echo AI_0.1.0_x64-setup.exe`
 
+## Runtime Data Directory
+User databases, configuration, and local diagnostics are stored under `%APPDATA%\ai.echo.assistant`.
+
 > **Note on MSI (WiX Toolset v3):** NSIS (`-setup.exe`) is configured as the primary installer because WiX v3 `.msi` packaging requires the legacy Windows `VBSCRIPT` optional feature, which is deprecated/disabled on fresh Windows 11 24H2+ installations.

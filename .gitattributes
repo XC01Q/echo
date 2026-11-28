@@ -1,0 +1,15 @@
+# Echo AI — .gitattributes
+
+# Normalize line endings to LF for source, docs, YAML, and scripts
+* text=auto eol=lf
+
+# PowerShell scripts require CRLF on Windows
+*.ps1 text eol=crlf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.exe binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
