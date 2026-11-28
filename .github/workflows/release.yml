@@ -108,7 +108,7 @@ jobs:
           Copy-Item $nsis.FullName $dest -Force
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/generate-checksums.ps1 -ArtifactDir dist-release -OutputFile dist-release/SHA256SUMS.windows.txt
           Get-Content dist-release/SHA256SUMS.windows.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist-release/EchoAI-*-Windows-x64-Setup.exe
@@ -156,7 +156,7 @@ jobs:
             exit 1
           fi
           cp "$APPIMAGE" "dist-release/EchoAI-${TAG}-Linux-x86_64.AppImage"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: dist-release/EchoAI-*-Linux-x86_64.AppImage

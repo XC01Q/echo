@@ -119,7 +119,7 @@ jobs:
         env:
           NO_STRIP: 'true'
         run: npx tauri build --bundles appimage
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: echo-ai-${{ matrix.os }}
           path: |
