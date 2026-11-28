@@ -4,6 +4,21 @@ All notable changes to Echo AI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-11-28
+
+### Security
+- **Dependency Vulnerability Patches:** Updated `zip` (`2.6.1` → `9.9.x`) and `quick-xml` (`0.37.5` → `0.42.x`) to remediate known security advisories.
+- **Unmaintained Crate Removal:** Replaced `chrono` with `time` (`0.3`).
+- **DOCX / ZIP / XML Hardening:** Added strict parsing limits and path/containment checks for DOCX, ZIP, and XML document ingestion in `knowledge-base`.
+- **Release Audit Gate:** Enforced `cargo audit` gating in the release workflow.
+
+### Fixed
+- **Linux CI Clippy:** Resolved `cargo clippy` failure in `audio-linux`.
+- **CI/CD & Dependabot:** Updated GitHub Actions workflows and Dependabot configuration.
+
+### Changed
+- **Version & Docs Synchronization:** Bumped application and package versions to `0.1.1`, resolved repository URLs to `XC01Q/echo`, and added `v0.1.1` release notes.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

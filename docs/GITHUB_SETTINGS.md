@@ -56,7 +56,7 @@ Under **Settings → Branches → Add branch protection rule** for `main` (and/o
 
 ## 5. `<OWNER>/<REPO>` Placeholder Replacement Checklist
 
-After creating the repository on GitHub, replace `<OWNER>/<REPO>` with your actual `owner/repo` slug in:
-- [ ] [`README.md`](../README.md) (CI status badge, GitHub Releases download link, and `git clone` examples)
-- [ ] [`CONTRIBUTING.md`](../CONTRIBUTING.md) (fork/clone instructions)
-- [ ] [`docs/RELEASE_NOTES_v0.1.0.md`](./RELEASE_NOTES_v0.1.0.md) (if adding direct links)
+Resolved to **`XC01Q/echo`** (`https://github.com/XC01Q/echo`):
+- [x] [`README.md`](../README.md) (CI status badge, GitHub Releases download link, and `git clone` examples)
+- [x] [`CONTRIBUTING.md`](../CONTRIBUTING.md) (fork/clone instructions)
+- [x] [`docs/RELEASE_NOTES_v0.1.1.md`](./RELEASE_NOTES_v0.1.1.md) (hotfix release notes)

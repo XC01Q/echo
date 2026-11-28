@@ -9,14 +9,10 @@
 
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Version-v0.1.0-indigo.svg" alt="Version v0.1.0" />
+    <img src="https://img.shields.io/badge/Version-v0.1.1-indigo.svg" alt="Version v0.1.1" />
     <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4.svg" alt="Windows 11 x64" />
     <img src="https://img.shields.io/badge/Built%20with-Tauri%202%20%2B%20Rust-FFC131.svg" alt="Tauri 2 + Rust" />
-    <a href="https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml"><img src="https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
-  </p>
-
-  <p>
-    <sub><em>Note: Replace <code>&lt;OWNER&gt;/&lt;REPO&gt;</code> in the CI badge and release links with your target GitHub repository slug after publishing.</em></sub>
+    <a href="https://github.com/XC01Q/echo/actions/workflows/ci.yml"><img src="https://github.com/XC01Q/echo/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   </p>
 </div>
 
@@ -50,7 +46,7 @@ Echo AI is designed for transparent, ethical, and productive workflows:
 
 ## Features
 
-### Verified & Implemented (`v0.1.0`)
+### Verified & Implemented (`v0.1.1`)
 - **Real-Time Audio Engine (`audio-engine` + `audio-windows`):**
   - Captures system audio (WASAPI loopback), microphone input, or a soft-clipped combined mix.
   - Dynamically converts and resamples (`f32`/`i24`/`i16`, Hann-windowed sinc resampling) to **16 kHz mono PCM16** with a bounded drop-oldest queue and `25 Hz` throttled RMS/peak metering.
@@ -119,26 +115,26 @@ All screenshots below were captured from the live Echo AI frontend (dark graphit
 
 ## Download
 
-Pre-built binaries for `v0.1.0` are published on **GitHub Releases** (`https://github.com/<OWNER>/<REPO>/releases/tag/v0.1.0`):
+Pre-built binaries for `v0.1.1` are published on **GitHub Releases** (`https://github.com/XC01Q/echo/releases/tag/v0.1.1`):
 
-- **Windows 11 x64 Installer:** `EchoAI-v0.1.0-Windows-x64-Setup.exe`
+- **Windows 11 x64 Installer:** `EchoAI-v0.1.1-Windows-x64-Setup.exe`
 - **Checksums:** `SHA256SUMS.txt`
-- **Linux x86_64 AppImage (Experimental):** `EchoAI-v0.1.0-Linux-x86_64.AppImage`
+- **Linux x86_64 AppImage (Experimental):** `EchoAI-v0.1.1-Linux-x86_64.AppImage`
 
 ### Verify Checksums (Windows PowerShell)
 ```powershell
-Get-FileHash .\EchoAI-v0.1.0-Windows-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\EchoAI-v0.1.1-Windows-x64-Setup.exe -Algorithm SHA256
 ```
 Compare the output hash against the corresponding line in `SHA256SUMS.txt` downloaded from the same release.
 
 > [!WARNING]
-> **Windows SmartScreen Notice:** The `v0.1.0` Windows installer is currently **unsigned** (no Authenticode code-signing certificate). Windows Defender SmartScreen may display an *"Windows protected your PC / Unknown publisher"* warning. Always verify the SHA-256 hash against `SHA256SUMS.txt` before choosing **More info → Run anyway**.
+> **Windows SmartScreen Notice:** The `v0.1.1` Windows installer is currently **unsigned** (no Authenticode code-signing certificate). Windows Defender SmartScreen may display an *"Windows protected your PC / Unknown publisher"* warning. Always verify the SHA-256 hash against `SHA256SUMS.txt` before choosing **More info → Run anyway**.
 
 ---
 
 ## Quick Start
 
-1. **Install & Launch Echo AI** using `EchoAI-v0.1.0-Windows-x64-Setup.exe` (or build from source).
+1. **Install & Launch Echo AI** using `EchoAI-v0.1.1-Windows-x64-Setup.exe` (or build from source).
 2. **Generate a Gemini API Key** at [Google AI Studio](https://aistudio.google.com/apikey) inside a dedicated project **with no Google Cloud Billing linked**.
 3. **Complete Onboarding:** Paste your API key into the onboarding wizard (stored directly in your OS keyring, never in SQLite or JSON).
 4. **Verify Quota Guardrails:** Keep **Free Only** mode enabled in Settings to block paid-only models and enforce hard stops on `429` rate limits.
@@ -163,7 +159,7 @@ Compare the output hash against the corresponding line in `SHA256SUMS.txt` downl
 | :--- | :--- | :--- |
 | **Windows 11 x64** | **Supported** | Compiled, packaged (NSIS), and tested with real WASAPI capture + live Gemini API. |
 | **Linux / Arch Linux (x86_64)** | **Experimental** | Cross-platform codebase, `packaging/linux/PKGBUILD`, and CI AppImage build; full Wayland/PipeWire runtime testing is still pending. |
-| **macOS** | **Not Supported (`v0.1.0`)** | Planned for future research in [`ROADMAP.md`](./ROADMAP.md). |
+| **macOS** | **Not Supported (`v0.1.1`)** | Planned for future research in [`ROADMAP.md`](./ROADMAP.md). |
 
 ---
 
@@ -194,8 +190,8 @@ Prerequisites: Rust stable (`>= 1.85`), Node.js LTS (`>= 20`), Visual Studio 202
 > **PowerShell Tip:** If PowerShell execution policy blocks `npm.ps1`, run `npm.cmd` instead of `npm`.
 
 ```powershell
-git clone https://github.com/<OWNER>/<REPO>.git
-cd Echo
+git clone https://github.com/XC01Q/echo.git
+cd echo
 npm.cmd install
 npm.cmd run build
 cargo build --workspace
@@ -206,8 +202,8 @@ npx tauri build --bundles nsis
 Prerequisites: Rust stable (`>= 1.85`), Node.js LTS (`>= 20`), and Tauri/GTK/PipeWire system packages (see [`DEVELOPMENT.md`](./DEVELOPMENT.md)).
 
 ```bash
-git clone https://github.com/<OWNER>/<REPO>.git
-cd Echo
+git clone https://github.com/XC01Q/echo.git
+cd echo
 npm ci
 npm run build
 cargo test --workspace
@@ -223,6 +219,7 @@ NO_STRIP=true npx tauri build --bundles appimage
 - **Known Limitations:** [`docs/KNOWN_LIMITATIONS.md`](./docs/KNOWN_LIMITATIONS.md)
 - **Privacy Notice:** [`PRIVACY.md`](./PRIVACY.md) — Echo AI stores API keys in the OS keyring, disables screen capture by default, and never persists raw audio by default.
 - **Security Policy:** [`SECURITY.md`](./SECURITY.md)
+- **Security Advisories:** [`docs/SECURITY_ADVISORIES.md`](./docs/SECURITY_ADVISORIES.md)
 - **Roadmap:** [`ROADMAP.md`](./ROADMAP.md) — Planned future milestones (`v0.2.0`–`v0.5.0+`).
 - **Contributing:** [`CONTRIBUTING.md`](./CONTRIBUTING.md) & [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md)
 - **License & Notices:** Licensed under the **MIT License** ([`LICENSE`](./LICENSE)). See [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) and [`docs/LICENSE_AUDIT.md`](./docs/LICENSE_AUDIT.md) for complete third-party attributions.
