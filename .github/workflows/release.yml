@@ -19,7 +19,7 @@ jobs:
       tag: ${{ steps.vars.outputs.tag }}
       version: ${{ steps.vars.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify git tag matches Cargo.toml, src-tauri/Cargo.toml, package.json, and tauri.conf.json
         id: vars
         run: |
@@ -71,17 +71,84 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+  security-audit:
+    name: Security & License Audit
+    needs: verify-version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Run cargo audit
+        run: cargo audit
+      - name: Verify Rust dependency licenses (no copyleft GPL/AGPL)
+        run: |
+          cargo metadata --format-version 1 --locked > /tmp/cargo-metadata.json
+          python3 - <<'PY'
+          import json
+          import re
+          import sys
+
+          with open("/tmp/cargo-metadata.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          permissive_tokens = {
+              "MIT", "APACHE-2.0", "BSD-2-CLAUSE", "BSD-3-CLAUSE",
+              "ISC", "ZLIB", "BSL-1.0", "UNLICENSE", "CC0-1.0",
+              "0BSD", "MPL-2.0", "UNICODE-3.0", "UNICODE-DFS-2016",
+              "CDLA-PERMISSIVE-2.0",
+          }
+          disallowed_re = re.compile(r"(^|[^A-Z0-9])(A?GPL|SSPL|BUSL)", re.IGNORECASE)
+
+          violations = []
+          for pkg in data.get("packages", []):
+              if pkg.get("source") is None:
+                  continue
+              name = pkg["name"]
+              version = pkg["version"]
+              lic = (pkg.get("license") or "").strip()
+              if not lic:
+                  if pkg.get("license_file"):
+                      continue
+                  violations.append(f"{name}@{version}: missing license metadata")
+                  continue
+              if disallowed_re.search(lic):
+                  parts = [p.strip().upper() for p in re.split(r"\s+OR\s+", lic)]
+                  has_permissive = any(
+                      any(tok in part for tok in permissive_tokens) and not disallowed_re.search(part)
+                      for part in parts
+                  )
+                  if not has_permissive:
+                      violations.append(f"{name}@{version}: disallowed license '{lic}'")
+
+          if violations:
+              print("License compliance check failed:")
+              for v in violations:
+                  print(f"  - {v}")
+              sys.exit(1)
+
+          print(f"License compliance check passed across {len(data.get('packages', []))} packages.")
+          PY
+
   build-windows:
     name: Test & Build Windows x64 NSIS
     needs: verify-version
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -108,7 +175,7 @@ jobs:
           Copy-Item $nsis.FullName $dest -Force
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/generate-checksums.ps1 -ArtifactDir dist-release -OutputFile dist-release/SHA256SUMS.windows.txt
           Get-Content dist-release/SHA256SUMS.windows.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist-release/EchoAI-*-Windows-x64-Setup.exe
@@ -116,14 +183,14 @@ jobs:
   build-linux:
     name: Test & Build Linux AppImage (Experimental)
     needs: verify-version
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -131,8 +198,42 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libssl-dev libasound2-dev pkg-config patchelf
+            build-essential cmake pkg-config clang libclang-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libasound2-dev \
+            libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev \
+            libwayland-dev libgbm-dev libdrm-dev libegl1-mesa-dev \
+            libxcb1-dev libxcb-randr0-dev libxcb-render0-dev libxcb-shm0-dev \
+            patchelf
+      - name: Verify Linux native build dependencies
+        run: |
+          clang --version
+          cmake --version
+          pkg-config --version
+          for mod in \
+            libpipewire-0.3 \
+            libspa-0.2 \
+            dbus-1 \
+            wayland-client \
+            wayland-server \
+            wayland-egl \
+            gbm \
+            libdrm \
+            egl \
+            xcb \
+            xcb-randr \
+            xcb-render \
+            xcb-shm \
+            webkit2gtk-4.1 \
+            gtk+-3.0 \
+            libsoup-3.0 \
+            ayatana-appindicator3-0.1 \
+            librsvg-2.0 \
+            openssl \
+            alsa; do
+            echo -n "${mod}: "
+            pkg-config --modversion "${mod}"
+          done
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -140,7 +241,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # NOTE: CI AppImage build on ubuntu-22.04 does not replace real Wayland/PipeWire runtime testing.
+      # NOTE: CI AppImage build on ubuntu-24.04 (glibc 2.39+) does not replace real Wayland/PipeWire runtime testing.
       - name: Build Linux AppImage
         env:
           NO_STRIP: 'true'
@@ -156,22 +257,25 @@ jobs:
             exit 1
           fi
           cp "$APPIMAGE" "dist-release/EchoAI-${TAG}-Linux-x86_64.AppImage"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: dist-release/EchoAI-*-Linux-x86_64.AppImage
 
   release:
     name: Create Draft GitHub Release
-    needs: [verify-version, build-windows, build-linux]
+    needs: [verify-version, security-audit, build-windows, build-linux]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
+      - name: Copy third-party notices into artifacts
+        run: cp THIRD_PARTY_NOTICES.md artifacts/THIRD_PARTY_NOTICES.md
       - name: Compute SHA256SUMS.txt
         working-directory: artifacts
         run: |
@@ -187,13 +291,14 @@ jobs:
           ### Downloads
           - **Windows (x64 Installer):** \`EchoAI-${TAG}-Windows-x64-Setup.exe\`
           - **Linux (x86_64 AppImage — Experimental):** \`EchoAI-${TAG}-Linux-x86_64.AppImage\`
+          - **Third-Party Notices:** \`THIRD_PARTY_NOTICES.md\`
           - **Checksums:** \`SHA256SUMS.txt\`
 
           > [!NOTE]
           > **Windows SmartScreen Notice:** This Windows installer is currently **unsigned** (no Authenticode code-signing certificate). Windows Defender SmartScreen may display an *"Unknown publisher"* warning when launching the installer. Verify the SHA-256 hash against \`SHA256SUMS.txt\` before proceeding.
 
           > [!WARNING]
-          > **Experimental Linux Support:** The Linux AppImage is provided as an experimental build targeting baseline glibc (\`ubuntu-22.04\`). Wayland/PipeWire audio and screen-capture behavior may vary across distributions and desktop compositors.
+          > **Experimental Linux Support:** The Linux AppImage is provided as an experimental build targeting baseline \`ubuntu-24.04\` (\`glibc 2.39+\`: Ubuntu 24.04+, Arch, Fedora 40+, Debian 13+). Wayland/PipeWire audio and screen-capture behavior may vary across distributions and desktop compositors.
 
           ### Verify Checksums
           \`\`\`sh
@@ -205,7 +310,7 @@ jobs:
           \`\`\`
           EOF
       - name: Create Draft GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           draft: true
           generate_release_notes: true
@@ -213,4 +318,5 @@ jobs:
           files: |
             artifacts/EchoAI-*-Windows-x64-Setup.exe
             artifacts/EchoAI-*-Linux-x86_64.AppImage
+            artifacts/THIRD_PARTY_NOTICES.md
             artifacts/SHA256SUMS.txt

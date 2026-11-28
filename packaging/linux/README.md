@@ -3,9 +3,10 @@
 ## 1. System Dependencies (Arch Linux)
 ```bash
 sudo pacman -S --needed \
-  webkit2gtk-4.1 base-devel curl wget file openssl \
-  appmenu-gtk-module libappindicator-gtk3 librsvg xdotool \
-  clang llvm pkgconf pipewire pipewire-pulse wireplumber alsa-lib dbus libxcb libxrandr \
+  webkit2gtk-4.1 gtk3 libsoup3 base-devel curl wget file openssl \
+  appmenu-gtk-module libappindicator-gtk3 librsvg \
+  clang llvm cmake pkgconf pipewire pipewire-pulse wireplumber alsa-lib dbus \
+  wayland mesa libdrm libxcb \
   xdg-desktop-portal xdg-desktop-portal-gnome gnome-keyring
 ```
 
@@ -21,7 +22,7 @@ NO_STRIP=true makepkg -si
 ```
 
 ## 3. Building AppImage
-Build release AppImages on an older glibc baseline (e.g., Ubuntu 22.04 CI) rather than rolling Arch Linux so the AppImage runs across distributions:
+Build release AppImages on an Ubuntu 24.04 (`glibc 2.39+`, PipeWire `>= 1.0`) baseline rather than rolling Arch Linux so the AppImage targets a consistent distribution baseline:
 ```bash
 NO_STRIP=true npx tauri build --bundles appimage
 ```

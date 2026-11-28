@@ -1,10 +1,10 @@
 # Maintainer: Echo AI Contributors
 pkgname=echo-ai
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Real-time multimodal desktop assistant powered by official Google Gemini Live API"
 arch=('x86_64')
-url="https://github.com/echo-ai/echo-ai"
+url="https://github.com/XC01Q/echo"
 license=('MIT')
 depends=(
   'webkit2gtk-4.1'
@@ -16,10 +16,15 @@ depends=(
   'pango'
   'hicolor-icon-theme'
   'libappindicator-gtk3'
+  'librsvg'
   'pipewire'
   'pipewire-pulse'
   'alsa-lib'
   'dbus'
+  'wayland'
+  'mesa'
+  'libdrm'
+  'libxcb'
 )
 optdepends=(
   'xdg-desktop-portal: Wayland screen capture and global shortcuts'
@@ -32,6 +37,7 @@ makedepends=(
   'nodejs'
   'npm'
   'clang'
+  'cmake'
   'pkgconf'
   'base-devel'
 )
@@ -54,4 +60,5 @@ package() {
   install -Dm644 "src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/echo-ai.png"
   install -Dm644 "src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/echo-ai.png"
   install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "THIRD_PARTY_NOTICES.md" "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
 }

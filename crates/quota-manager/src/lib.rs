@@ -1,7 +1,7 @@
-use chrono::{DateTime, NaiveDate, Utc};
 use echo_core::{BillingTier, EchoError, QuotaDecision, Result, UsageLimits, UsageSnapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, RwLock};
+use time::{Date, OffsetDateTime};
 use tracing::{info, warn};
 
 /// Strict Free-Tier model allowlist (verified 2026-11-25 against `docs/API_RESEARCH.md`).
@@ -96,14 +96,14 @@ struct QuotaState {
     image_frames_sent: u64,
     requests_count: u64,
     daily_requests_count: u64,
-    daily_reset_date: NaiveDate,
+    daily_reset_date: Date,
     prompt_tokens: u64,
     response_tokens: u64,
     total_tokens: u64,
     estimated_cost_usd: f64,
     halted_429: bool,
     halt_reason: Option<String>,
-    active_session_started_at: Option<DateTime<Utc>>,
+    active_session_started_at: Option<OffsetDateTime>,
 }
 
 impl QuotaState {
@@ -116,7 +116,7 @@ impl QuotaState {
             image_frames_sent: 0,
             requests_count: 0,
             daily_requests_count: 0,
-            daily_reset_date: Utc::now().date_naive(),
+            daily_reset_date: OffsetDateTime::now_utc().date(),
             prompt_tokens: 0,
             response_tokens: 0,
             total_tokens: 0,
@@ -127,8 +127,8 @@ impl QuotaState {
         }
     }
 
-    fn maybe_roll_day(&mut self, now: DateTime<Utc>) {
-        let today = now.date_naive();
+    fn maybe_roll_day(&mut self, now: OffsetDateTime) {
+        let today = now.date();
         if today != self.daily_reset_date {
             self.daily_reset_date = today;
             self.daily_requests_count = 0;
@@ -188,7 +188,7 @@ impl QuotaManager {
     /// Restore persisted usage counters on startup.
     pub fn restore_from_snapshot(&self, snap: UsageSnapshot) {
         let mut guard = self.inner.write().expect("quota lock");
-        guard.maybe_roll_day(Utc::now());
+        guard.maybe_roll_day(OffsetDateTime::now_utc());
         guard.sessions_count = snap.sessions_count;
         guard.audio_seconds_sent = snap.audio_seconds_sent;
         guard.image_frames_sent = snap.image_frames_sent;
@@ -208,7 +208,7 @@ impl QuotaManager {
         guard.image_frames_sent = 0;
         guard.requests_count = 0;
         guard.daily_requests_count = 0;
-        guard.daily_reset_date = Utc::now().date_naive();
+        guard.daily_reset_date = OffsetDateTime::now_utc().date();
         guard.prompt_tokens = 0;
         guard.response_tokens = 0;
         guard.total_tokens = 0;
@@ -262,7 +262,7 @@ impl QuotaManager {
     /// Evaluate whether an API operation (session start, request, audio/image chunk) may proceed.
     pub fn check_operation(&self, model_id: &str) -> QuotaDecision {
         let mut guard = self.inner.write().expect("quota lock");
-        guard.maybe_roll_day(Utc::now());
+        guard.maybe_roll_day(OffsetDateTime::now_utc());
 
         if guard.halted_429 {
             return QuotaDecision::Blocked(guard.halt_reason.clone().unwrap_or_else(|| {
@@ -274,7 +274,7 @@ impl QuotaManager {
             return QuotaDecision::Blocked(reason);
         }
 
-        if let Some(reason) = Self::check_limits_exceeded(&guard, Utc::now()) {
+        if let Some(reason) = Self::check_limits_exceeded(&guard, OffsetDateTime::now_utc()) {
             if guard.limits.stop_on_limit {
                 return QuotaDecision::Blocked(reason);
             } else {
@@ -310,7 +310,7 @@ impl QuotaManager {
         self.require_operation(model_id)?;
         let mut guard = self.inner.write().expect("quota lock");
         guard.sessions_count += 1;
-        guard.active_session_started_at = Some(Utc::now());
+        guard.active_session_started_at = Some(OffsetDateTime::now_utc());
         Ok(())
     }
 
@@ -323,7 +323,7 @@ impl QuotaManager {
     /// Record a request (REST call or Live turn).
     pub fn record_request(&self) {
         let mut guard = self.inner.write().expect("quota lock");
-        guard.maybe_roll_day(Utc::now());
+        guard.maybe_roll_day(OffsetDateTime::now_utc());
         guard.requests_count += 1;
         guard.daily_requests_count += 1;
     }
@@ -410,7 +410,7 @@ impl QuotaManager {
     /// Return a real-time local usage snapshot (`is_local_estimate` is ALWAYS `true`).
     pub fn snapshot(&self) -> UsageSnapshot {
         let mut guard = self.inner.write().expect("quota lock");
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         guard.maybe_roll_day(now);
         let limit_warning = guard
             .halt_reason
@@ -459,7 +459,7 @@ impl QuotaManager {
         QuotaDecision::Allowed
     }
 
-    fn check_limits_exceeded(state: &QuotaState, now: DateTime<Utc>) -> Option<String> {
+    fn check_limits_exceeded(state: &QuotaState, now: OffsetDateTime) -> Option<String> {
         if state.limits.max_daily_requests > 0
             && state.daily_requests_count >= state.limits.max_daily_requests as u64
         {
@@ -472,7 +472,7 @@ impl QuotaManager {
         if state.limits.max_session_minutes > 0
             && let Some(started) = state.active_session_started_at
         {
-            let elapsed_mins = (now - started).num_minutes().max(0) as u32;
+            let elapsed_mins = (now - started).whole_minutes().max(0) as u32;
             if elapsed_mins >= state.limits.max_session_minutes {
                 return Some(format!(
                     "Local session duration limit reached ({} / {} min).",
@@ -520,7 +520,7 @@ impl QuotaManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use time::Duration;
 
     #[test]
     fn free_only_allows_verified_models_and_blocks_paid_or_unknown() {
@@ -634,7 +634,8 @@ mod tests {
         );
         {
             let mut guard = qm_time.inner.write().unwrap();
-            guard.active_session_started_at = Some(Utc::now() - Duration::minutes(6));
+            guard.active_session_started_at =
+                Some(OffsetDateTime::now_utc() - Duration::minutes(6));
         }
         assert!(matches!(
             qm_time.check_operation("gemini-3.8-live"),

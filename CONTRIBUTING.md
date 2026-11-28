@@ -8,7 +8,7 @@ Thank you for your interest in contributing to Echo AI! We welcome bug reports, 
 
 1. **Fork** the repository on GitHub and clone your fork locally:
    ```bash
-   git clone https://github.com/<YOUR_USERNAME>/<REPO>.git
+   git clone https://github.com/XC01Q/echo.git
    cd Echo
    ```
 2. Follow [`DEVELOPMENT.md`](./DEVELOPMENT.md) to install Rust, Node.js, and platform dependencies.

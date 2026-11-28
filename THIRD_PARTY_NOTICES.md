@@ -1,6 +1,6 @@
 # Third-Party Notices — Echo AI
 
-Echo AI (`v0.1.0`) is open-source software licensed under the **MIT License** (see [`LICENSE`](./LICENSE)).
+Echo AI (`v0.1.1`) is open-source software licensed under the **MIT License** (see [`LICENSE`](./LICENSE)).
 
 > **Copyright Holder Placeholder Note:** Echo AI's root `LICENSE` currently attributes copyright to `Echo AI Contributors`. Maintainers should update this placeholder only if designating a specific legal individual or organization prior to formal distribution.
 
@@ -297,11 +297,10 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | :--- | :--- | :--- | :--- | :--- |
 | `async-trait` | `0.1.92` | direct | `MIT OR Apache-2.0` | https://github.com/dtolnay/async-trait |
 | `base64` | `0.22.1` | direct | `MIT OR Apache-2.0` | https://github.com/marshallpierce/rust-base64 |
-| `chrono` | `0.4.45` | direct | `MIT OR Apache-2.0` | https://github.com/chronotope/chrono |
 | `futures-util` | `0.3.34` | direct | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
 | `image` | `0.25.10` | direct | `MIT OR Apache-2.0` | https://github.com/image-rs/image |
 | `keyring` | `3.6.3` | direct | `MIT OR Apache-2.0` | https://github.com/hwchen/keyring-rs |
-| `quick-xml` | `0.37.5` | direct | `MIT` | https://github.com/tafia/quick-xml |
+| `quick-xml` | `0.42.0` | direct | `MIT` | https://github.com/tafia/quick-xml |
 | `rand` | `0.9.5` | direct | `MIT OR Apache-2.0` | https://github.com/rust-random/rand |
 | `reqwest` | `0.13.5` | direct | `MIT OR Apache-2.0` | https://github.com/seanmonstar/reqwest |
 | `rusqlite` | `0.43.0` | direct | `MIT` | https://github.com/rusqlite/rusqlite |
@@ -313,6 +312,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `tauri-plugin-global-shortcut` | `2.4.1` | direct | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/plugins-workspace |
 | `tauri-plugin-single-instance` | `2.5.5` | direct | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/plugins-workspace |
 | `thiserror` | `2.0.21` | direct | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror |
+| `time` | `0.3.55` | direct | `MIT OR Apache-2.0` | https://github.com/time-rs/time |
 | `tokio` | `1.54.1` | direct | `MIT` | https://github.com/tokio-rs/tokio |
 | `tokio-tungstenite` | `0.30.0` | direct | `MIT` | https://github.com/snapview/tokio-tungstenite |
 | `tokio-util` | `0.7.20` | direct | `MIT` | https://github.com/tokio-rs/tokio |
@@ -323,7 +323,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `wasapi` | `0.27.0` | direct | `MIT` | https://github.com/HEnquist/wasapi-rs |
 | `windows` | `0.62.2` | direct | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
 | `xcap` | `0.9.10` | direct | `Apache-2.0` | https://github.com/nashaofu/xcap |
-| `zip` | `2.6.1` | direct | `MIT` | https://github.com/zip-rs/zip2 |
+| `zip` | `9.9.0` | direct | `MIT OR Apache-2.0` | https://github.com/zip-rs/zip2 |
 
 ### 4.2 Complete Rust Third-Party Inventory — Direct & Transitive (672 entries)
 
@@ -399,13 +399,13 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `cfg-expr` | `0.20.11` | build | `MIT OR Apache-2.0` | https://github.com/EmbarkStudios/cfg-expr |
 | `cfg-if` | `1.0.5` | runtime | `MIT OR Apache-2.0` | https://github.com/rust-lang/cfg-if |
 | `chacha20` | `0.10.2` | runtime | `MIT OR Apache-2.0` | https://github.com/RustCrypto/stream-ciphers |
-| `chrono` | `0.4.45` | runtime | `MIT OR Apache-2.0` | https://github.com/chronotope/chrono |
 | `cipher` | `0.4.4` | runtime | `MIT OR Apache-2.0` | https://github.com/RustCrypto/traits |
 | `clang-sys` | `1.9.1` | build | `Apache-2.0` | https://github.com/KyleMayes/clang-sys |
 | `cmake` | `0.1.58` | build | `MIT OR Apache-2.0` | https://github.com/rust-lang/cmake-rs |
 | `combine` | `4.6.9` | runtime | `MIT` | https://github.com/Marwes/combine |
 | `concurrent-queue` | `2.5.0` | runtime | `Apache-2.0 OR MIT` | https://github.com/smol-rs/concurrent-queue |
 | `const-oid` | `0.10.3` | runtime | `Apache-2.0 OR MIT` | https://github.com/RustCrypto/formats |
+| `constant_time_eq` | `0.6.2` | runtime | `CC0-1.0 OR MIT-0 OR Apache-2.0` | https://codeberg.org/cesarb/constant_time_eq |
 | `cookie` | `0.18.3` | runtime | `MIT OR Apache-2.0` | https://github.com/SergioBenitez/cookie-rs |
 | `cookie-factory` | `0.3.3` | runtime | `MIT` | https://github.com/rust-bakery/cookie-factory |
 | `core_detect` | `1.0.0` | runtime | `MIT/Apache-2.0` | https://github.com/thomcc/core_detect |
@@ -625,6 +625,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `ndk-sys` | `0.6.0+11769913` | runtime | `MIT OR Apache-2.0` | https://github.com/rust-mobile/ndk |
 | `new_debug_unreachable` | `1.0.6` | runtime | `MIT` | https://github.com/mbrubeck/rust-debug-unreachable |
 | `nix` | `0.29.0` | runtime | `MIT` | https://github.com/nix-rust/nix |
+| `nix` | `0.32.0` | runtime | `MIT` | https://github.com/nix-rust/nix |
 | `nom` | `7.1.3` | build | `MIT` | https://github.com/Geal/nom |
 | `nom` | `8.0.0` | runtime | `MIT` | https://github.com/rust-bakery/nom |
 | `nu-ansi-term` | `0.50.3` | runtime | `MIT` | https://github.com/nushell/nu-ansi-term |
@@ -702,7 +703,6 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `proc-macro-error-attr` | `1.0.4` | runtime | `MIT OR Apache-2.0` | https://gitlab.com/CreepySkeleton/proc-macro-error |
 | `proc-macro2` | `1.0.107` | runtime | `MIT OR Apache-2.0` | https://github.com/dtolnay/proc-macro2 |
 | `pxfm` | `0.1.30` | runtime | `BSD-3-Clause OR Apache-2.0` | https://github.com/awxkee/pxfm |
-| `quick-xml` | `0.37.5` | runtime | `MIT` | https://github.com/tafia/quick-xml |
 | `quick-xml` | `0.41.0` | runtime | `MIT` | https://github.com/tafia/quick-xml |
 | `quick-xml` | `0.42.0` | runtime | `MIT` | https://github.com/tafia/quick-xml |
 | `quote` | `1.0.47` | runtime | `MIT OR Apache-2.0` | https://github.com/dtolnay/quote |
@@ -859,6 +859,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `tray-icon` | `0.25.1` | runtime | `MIT OR Apache-2.0` | https://github.com/tauri-apps/tray-icon |
 | `try-lock` | `0.2.5` | runtime | `MIT` | https://github.com/seanmonstar/try-lock |
 | `tungstenite` | `0.30.0` | runtime | `MIT OR Apache-2.0` | https://github.com/snapview/tungstenite-rs |
+| `typed-path` | `0.13.0` | runtime | `MIT OR Apache-2.0` | https://github.com/chipsenkbeil/typed-path |
 | `typeid` | `1.0.3` | runtime | `MIT OR Apache-2.0` | https://github.com/dtolnay/typeid |
 | `typenum` | `1.20.1` | runtime | `MIT OR Apache-2.0` | https://github.com/paholg/typenum |
 | `uds_windows` | `1.2.1` | runtime | `MIT` | https://github.com/haraldh/rust_uds_windows |
@@ -991,7 +992,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `zerotrie` | `0.2.5` | runtime | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
 | `zerovec` | `0.11.9` | runtime | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
 | `zerovec-derive` | `0.11.7` | runtime | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
-| `zip` | `2.6.1` | runtime | `MIT` | https://github.com/zip-rs/zip2 |
+| `zip` | `9.9.0` | runtime | `MIT OR Apache-2.0` | https://github.com/zip-rs/zip2 |
 | `zlib-rs` | `0.6.9` | runtime | `Zlib` | https://github.com/trifectatechfoundation/zlib-rs |
 | `zmij` | `1.0.23` | runtime | `MIT` | https://github.com/dtolnay/zmij |
 | `zopfli` | `0.8.4` | runtime | `Apache-2.0` | https://github.com/zopfli-rs/zopfli |

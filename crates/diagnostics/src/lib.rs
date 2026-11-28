@@ -1,7 +1,7 @@
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, RwLock};
+use time::OffsetDateTime;
 
 /// Default bounded ring-buffer capacity for diagnostic events.
 pub const DEFAULT_LOG_CAPACITY: usize = 250;
@@ -56,7 +56,7 @@ impl Default for ComponentHealth {
         Self {
             status: HealthStatus::Unknown,
             detail: None,
-            updated_at: Utc::now().timestamp(),
+            updated_at: OffsetDateTime::now_utc().unix_timestamp(),
         }
     }
 }
@@ -185,7 +185,7 @@ impl DiagnosticsEngine {
             ComponentHealth {
                 status,
                 detail: detail.map(redact_secrets),
-                updated_at: Utc::now().timestamp(),
+                updated_at: OffsetDateTime::now_utc().unix_timestamp(),
             },
         );
     }
@@ -202,7 +202,7 @@ impl DiagnosticsEngine {
             guard.events.pop_front();
         }
         guard.events.push_back(DiagnosticEvent {
-            timestamp: Utc::now().timestamp(),
+            timestamp: OffsetDateTime::now_utc().unix_timestamp(),
             severity,
             component,
             message: redacted,
@@ -268,7 +268,7 @@ impl DiagnosticsEngine {
     pub fn snapshot_report(&self) -> AnonymizedDiagnosticReport {
         let guard = self.inner.read().expect("diagnostics lock");
         AnonymizedDiagnosticReport {
-            generated_at: Utc::now().timestamp(),
+            generated_at: OffsetDateTime::now_utc().unix_timestamp(),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),

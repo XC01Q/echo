@@ -554,10 +554,11 @@ pub async fn start_live_session(
     let model_id = settings.live_model.clone();
     let ws_id = settings.active_workspace_id.clone();
     let session_rec = tauri::async_runtime::spawn_blocking(move || {
-        let title = format!(
-            "Echo Session ({})",
-            chrono::Utc::now().format("%Y-%m-%d %H:%M")
-        );
+        let fmt = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
+        let now_str = time::OffsetDateTime::now_utc()
+            .format(fmt)
+            .unwrap_or_else(|_| "UTC".to_string());
+        let title = format!("Echo Session ({now_str})");
         db.create_session(title, mode, model_id, ws_id)
     })
     .await

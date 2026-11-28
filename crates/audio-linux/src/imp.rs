@@ -351,7 +351,7 @@ async fn stream_raw_pcm(
                 match res {
                     Ok(0) => break,
                     Ok(n) => {
-                        let mut samples = Vec::with_capacity((n + 1) / 2);
+                        let mut samples = Vec::with_capacity(n.div_ceil(2));
                         decode_s16le_with_carry(&buf[..n], &mut carry, &mut samples);
                         if !samples.is_empty() {
                             match pcm_tx.try_send(samples) {
