@@ -104,6 +104,70 @@ NO_STRIP=true npx tauri build --bundles appimage
 
 ---
 
+## 6. Build Storage & Cleanup
+
+Rust workspace builds can grow `target/` to several gigabytes due to debug symbols and incremental compilation caches. Echo AI configures Cargo profiles to keep local disk usage lean without sacrificing fast incremental rebuilds.
+
+### Development & Test Profile Defaults
+- **`Cargo.toml` (`[profile.dev]`, `[profile.dev.package."*"]`, `[profile.test]`):**
+  - `debug = 0` strips DWARF/PDB debuginfo across workspace crates, dependencies, and test binaries, cutting `target/debug` disk usage and link times substantially.
+  - `incremental = true` keeps incremental compilation enabled so iterative edits remain fast.
+- **`src-tauri/Cargo.toml` (`[lib]`):**
+  - `crate-type = ["rlib"]` avoids generating redundant `staticlib` and `cdylib` artifacts on desktop targets.
+
+### Per-Command Overrides
+- **Restore full debug symbols** when using a debugger (`lldb`, `gdb`, Visual Studio, etc.):
+  ```bash
+  CARGO_PROFILE_DEV_DEBUG=2 cargo test -p session-manager
+  ```
+  *(PowerShell: `$env:CARGO_PROFILE_DEV_DEBUG = 2; cargo test -p session-manager`)*
+- **Disable incremental caching** when disk space is tightest:
+  ```bash
+  CARGO_INCREMENTAL=0 cargo build
+  ```
+  *(PowerShell: `$env:CARGO_INCREMENTAL = 0; cargo build`)*
+
+### Release Profile Settings (`[profile.release]`)
+- `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `debug = 0` optimize release binaries for size and runtime performance.
+- `strip = "debuginfo"` removes debuginfo while preserving symbol tables required by `linuxdeploy` during Linux AppImage bundling (`NO_STRIP=true`).
+- `panic = "abort"` removes unwinding tables for a smaller binary; `std::panic::catch_unwind` is unused across the workspace, trading cross-FFI panic unwinding for reduced binary size.
+
+### Cleaning Build Artifacts (`scripts/clean-build.*`)
+Use the cleanup helper scripts to inspect and reclaim build storage safely (verified against `Cargo.toml` and `src-tauri/tauri.conf.json`; never touches source files, docs, user data, or `release-artifacts/`):
+
+```powershell
+# PowerShell (Windows) — preview what would be deleted
+.\scripts\clean-build.ps1 -All -DryRun
+.\scripts\clean-build.ps1 --all --dry-run
+
+# Default: clean target/debug only (preserves target/release and installers)
+.\scripts\clean-build.ps1
+
+# Clean incremental compilation caches only
+.\scripts\clean-build.ps1 --incremental-only
+
+# Clean target/, dist/, and .vite/
+.\scripts\clean-build.ps1 --all
+```
+
+```bash
+# Bash (Linux / macOS / Git Bash) — preview what would be deleted
+./scripts/clean-build.sh --all --dry-run
+
+# Default: clean target/debug only (preserves target/release and installers)
+./scripts/clean-build.sh
+
+# Clean incremental compilation caches only
+./scripts/clean-build.sh --incremental-only
+
+# Clean target/, dist/, and .vite/
+./scripts/clean-build.sh --all
+```
+
+*(Pass `-Force` / `--force` to skip the `[y/N]` confirmation prompt.)*
+
+---
+
 ## Runtime Data Directory
 Local SQLite databases, settings, and diagnostic exports are stored in the platform user-data directory:
 - **Windows:** `%APPDATA%\ai.echo.assistant`
