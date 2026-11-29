@@ -1,8 +1,8 @@
 # Maintainer: Echo AI Contributors
 pkgname=echo-ai
-pkgver=0.1.1
+pkgver=0.2.0
 pkgrel=1
-pkgdesc="Real-time multimodal desktop assistant powered by official Google Gemini Live API"
+pkgdesc="Open-source real-time multimodal desktop assistant with multi-provider AI"
 arch=('x86_64')
 url="https://github.com/XC01Q/echo"
 license=('MIT')
