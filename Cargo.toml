@@ -35,7 +35,7 @@ time = { version = "0.3", features = ["formatting", "macros"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 base64 = "0.22"
 url = "2.5"
-rand = "0.9"
+rand = "0.10"
 rustls = { version = "0.23", features = ["ring"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy", "json", "stream"] }
