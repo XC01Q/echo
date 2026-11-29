@@ -1,4 +1,5 @@
-use crate::state::{ActiveSessionRuntime, AppState, AudioTestHandle};
+use crate::db::LocalModelRecord;
+use crate::state::{ActiveSessionRuntime, AppState, AudioTestHandle, SessionDriver};
 use async_trait::async_trait;
 use audio_engine::DEFAULT_SILENCE_THRESHOLD;
 use base64::Engine;
@@ -7,26 +8,34 @@ use echo_core::{
     AppSettings, AudioCaptureBackend, AudioCaptureConfig, AudioDeviceInfo, AudioFrame,
     AudioProcessInfo, BillingTier, ChatMessage, ChatRole, ConversationTurn,
     DEFAULT_GEMINI_PROVIDER_ID, DEFAULT_GEMINI_SECRET_KEY_ID, DEFAULT_PROVIDER_TIMEOUT_SECS,
-    DEFAULT_STT_ENGINE, DiscoveredModel, EchoError, LiveEvent, ModelInfo, OverlaySettings,
-    PricingTier, ProcessingMode, PromptContext, ProviderCapabilities, ProviderConfig,
-    ProviderHealth, ProviderHealthStatus, ProviderKind, ProviderUsageSnapshot, SessionRecord,
-    SessionState, StreamingResponse, SystemPromptBuilder, TextGenerationRequest, UsageMetadata,
-    UsageSnapshot, validate_provider_base_url, verified_model_catalog,
+    DEFAULT_STT_ENGINE, DiscoveredModel, EchoError, LiveEvent, LocalSttBackendKind, ModelInfo,
+    OverlaySettings, PricingTier, ProcessingMode, PromptContext, ProviderCapabilities,
+    ProviderConfig, ProviderHealth, ProviderHealthStatus, ProviderKind, ProviderUsageSnapshot,
+    SessionRecord, SessionState, SpeechToTextProvider, StreamingResponse, SystemPromptBuilder,
+    TextGenerationRequest, UsageMetadata, UsageSnapshot, validate_provider_base_url,
+    verified_model_catalog,
 };
 use gemini_client::{
     ContentPart, GeminiRestClient, GenerateContentRequest, InlineDataPart, RestContent,
     SecretString,
 };
 use knowledge_base::{DocumentKind, MAX_LOCAL_EXTRACT_BYTES, RemoteFileDeleter};
+use local_stt::{ModelManager, ModelStatus, WhisperCliStt, WhisperModelCatalog, WhisperServerStt};
 use quota_manager::is_free_tier_allowed;
 use screen_capture::{CaptureTarget, CaptureTargetKind};
 use secure_storage::{
     MAX_SECRET_ENTRY_ID_LEN, SecretStore, mask_api_key, validate_secret_entry_id,
 };
 use serde::{Deserialize, Serialize};
-use session_manager::{LiveSessionManager, SessionConfig};
+use session_manager::{
+    HybridSessionConfig, HybridSessionManager, LiveSessionManager, SessionConfig,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 use tokio::sync::mpsc;
@@ -123,6 +132,40 @@ pub struct ProviderSummaryDto {
     pub capabilities: ProviderCapabilities,
     pub has_secret: bool,
     pub secret_masked: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSttModelDto {
+    pub id: String,
+    pub filename: String,
+    pub display_name: String,
+    pub size_bytes: u64,
+    pub ram_required_mb: u32,
+    pub languages: Vec<String>,
+    pub license: String,
+    pub recommended: bool,
+    pub installed: bool,
+    pub installed_path: Option<String>,
+    pub installed_bytes: Option<u64>,
+    pub download_url: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelDownloadProgressEvent {
+    pub model_id: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSttStatusDto {
+    pub ok: bool,
+    pub backend: LocalSttBackendKind,
+    pub message: String,
+    pub latency_ms: Option<u64>,
 }
 
 struct GeminiRemoteDeleter {
@@ -465,6 +508,129 @@ async fn resolve_live_audio_provider(
     .map_err(err_str)
 }
 
+fn resolve_catalog_model_id(raw_id: &str) -> String {
+    let trimmed = raw_id.trim();
+    if WhisperModelCatalog::find(trimmed).is_some() {
+        return trimmed.to_string();
+    }
+    let prefixed = format!("ggml-{trimmed}");
+    if let Some(info) = WhisperModelCatalog::find(&prefixed) {
+        return info.id;
+    }
+    trimmed.to_string()
+}
+
+fn model_status_to_dto(status: ModelStatus, db_sha256: Option<String>) -> LocalSttModelDto {
+    let sha256 = status.info.sha256.or(db_sha256).unwrap_or_default();
+    LocalSttModelDto {
+        id: status.info.id,
+        filename: status.info.filename,
+        display_name: status.info.display_name,
+        size_bytes: status.info.size_bytes,
+        ram_required_mb: status.info.ram_required_mb,
+        languages: status.info.languages,
+        license: status.info.license,
+        recommended: status.info.recommended,
+        installed: status.installed,
+        installed_path: status.local_path,
+        installed_bytes: status.file_size_bytes,
+        download_url: status.info.download_url,
+        sha256,
+    }
+}
+
+fn build_hybrid_stt_provider(
+    settings: &AppSettings,
+    models_dir: &Path,
+) -> echo_core::Result<Arc<dyn SpeechToTextProvider>> {
+    match settings.local_stt.backend {
+        LocalSttBackendKind::WhisperServer => {
+            let stt = WhisperServerStt::from_settings(&settings.local_stt)?;
+            Ok(Arc::new(stt))
+        }
+        LocalSttBackendKind::WhisperCli => {
+            let canonical_model_id = resolve_catalog_model_id(&settings.local_stt.model_id);
+            let mgr = ModelManager::new(models_dir);
+            let model_path = mgr.resolve_model_path(&canonical_model_id)?;
+            match std::fs::symlink_metadata(&model_path) {
+                Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(EchoError::Configuration {
+                        message: format!(
+                            "Refusing to load symlinked Whisper model file '{}'.",
+                            model_path.display()
+                        ),
+                    });
+                }
+                _ => {
+                    return Err(EchoError::Configuration {
+                        message: format!(
+                            "Whisper GGML model '{}' is not installed at '{}'. Download or import it in Local Models before starting Hybrid Mode.",
+                            canonical_model_id,
+                            model_path.display()
+                        ),
+                    });
+                }
+            }
+            let stt = WhisperCliStt::from_settings(&settings.local_stt, model_path)?;
+            Ok(Arc::new(stt))
+        }
+        LocalSttBackendKind::WhisperInProcess => Err(EchoError::Configuration {
+            message: "In-process Whisper STT is not bundled in v0.3.0. Please configure an external local 'whisper-server' or 'whisper-cli' backend in Local Models settings."
+                .to_string(),
+        }),
+    }
+}
+
+fn enforce_screen_capture_privacy(settings: &AppSettings) -> echo_core::Result<()> {
+    match settings.processing_mode {
+        ProcessingMode::Hybrid if !settings.local_stt.hybrid_send_images => {
+            Err(EchoError::Configuration {
+                message: "Screen capture in Hybrid Mode is disabled by default for privacy. Enable it in Hybrid settings if desired."
+                    .to_string(),
+            })
+        }
+        ProcessingMode::Offline => Err(EchoError::Configuration {
+            message: "Screen capture to cloud providers is disabled in Offline Mode (coming in v0.4.0)."
+                .to_string(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+async fn resolve_active_vision_provider(
+    state: &AppState,
+    settings: &AppSettings,
+) -> Result<ProviderConfig, String> {
+    let desired_id = settings
+        .active_vision_provider_id
+        .as_deref()
+        .or(settings.active_llm_provider_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_GEMINI_PROVIDER_ID)
+        .to_string();
+
+    let db = state.db.clone();
+    let fallback_live = settings.live_model.clone();
+    let fallback_text = settings.text_model.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cfg) = db.get_provider(&desired_id)? {
+            return Ok::<_, EchoError>(cfg);
+        }
+        if desired_id != DEFAULT_GEMINI_PROVIDER_ID
+            && let Some(default_cfg) = db.get_provider(DEFAULT_GEMINI_PROVIDER_ID)?
+        {
+            return Ok(default_cfg);
+        }
+        Ok(ProviderConfig::default_gemini(fallback_live, fallback_text))
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)
+}
+
 fn active_audio_backend() -> Box<dyn AudioCaptureBackend> {
     #[cfg(target_os = "windows")]
     {
@@ -512,12 +678,24 @@ pub async fn update_settings(
             }));
         }
 
-        // Stop active session if it was running a paid-only model when switching to FreeOnly
+        // Stop active session if it was running a paid-only model/provider when switching to FreeOnly
         let active_paid = {
             let guard = state.active_session.lock().await;
             guard
                 .as_ref()
-                .map(|rt| !is_free_tier_allowed(&rt.model_id))
+                .map(|rt| {
+                    if rt.handle.is_hybrid() {
+                        let temp_quota = quota_manager::QuotaManager::new(
+                            BillingTier::FreeOnly,
+                            settings.usage_limits.clone(),
+                        );
+                        temp_quota
+                            .require_provider_request(&rt.provider_config, &rt.model_id)
+                            .is_err()
+                    } else {
+                        !is_free_tier_allowed(&rt.model_id)
+                    }
+                })
                 .unwrap_or(false)
         };
         if active_paid {
@@ -822,6 +1000,21 @@ pub async fn start_live_session(
     };
 
     let settings = state.settings_snapshot();
+
+    match settings.processing_mode {
+        ProcessingMode::Offline => {
+            return Err(err_str(EchoError::Configuration {
+                message: "Offline Mode (100% Local STT + Local LLM via Ollama / LM Studio / llama.cpp) is planned for v0.4.0. Please select Cloud Mode or Hybrid Mode in AI Providers."
+                    .to_string(),
+            }));
+        }
+        ProcessingMode::Hybrid => {
+            return start_hybrid_session_internal(app, state, settings, peer_window, on_event)
+                .await;
+        }
+        ProcessingMode::Cloud => {}
+    }
+
     let active_provider = resolve_live_audio_provider(&state, &settings).await?;
     validate_live_session_provider(&settings, &active_provider).map_err(err_str)?;
 
@@ -1126,15 +1319,361 @@ pub async fn start_live_session(
     *active_guard = Some(ActiveSessionRuntime {
         session_id: session_rec.id,
         cancel,
-        handle,
+        handle: SessionDriver::Live(handle),
         paused: paused_flag,
         started_at: std::time::Instant::now(),
-        provider_id: active_provider.id,
+        provider_id: active_provider.id.clone(),
+        provider_config: active_provider,
         model_id: live_model,
         event_forwarder,
     });
 
     info!("Live session started");
+    Ok(())
+}
+
+async fn start_hybrid_session_internal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: AppSettings,
+    peer_window: &'static str,
+    on_event: Channel<LiveEvent>,
+) -> Result<(), String> {
+    let llm_cfg = resolve_active_llm_provider(&state, &settings).await?;
+    let llm_model = if !llm_cfg.default_model.trim().is_empty() {
+        llm_cfg.default_model.trim().to_string()
+    } else {
+        settings.text_model.clone()
+    };
+
+    state
+        .quota
+        .require_provider_request(&llm_cfg, &llm_model)
+        .map_err(err_str)?;
+
+    let secret = state
+        .secrets
+        .load_secret(&llm_cfg.secret_key_id)
+        .await
+        .map_err(err_str)?
+        .filter(|s| !s.trim().is_empty())
+        .map(SecretString::new);
+
+    let bundle = ai_providers::build_provider_bundle(llm_cfg.clone(), secret).map_err(err_str)?;
+    let models_dir = state.resolve_models_dir(&settings);
+    let stt = build_hybrid_stt_provider(&settings, &models_dir).map_err(err_str)?;
+
+    stop_audio_test(state.clone()).await?;
+    stop_session_internal(&app, &state).await;
+
+    let workspace_summary = if let Some(ws_id) = settings.active_workspace_id.clone() {
+        let kb = state.kb.clone();
+        tauri::async_runtime::spawn_blocking(move || kb.build_workspace_summary(&ws_id, 3500))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+    } else {
+        None
+    };
+
+    let db = state.db.clone();
+    let mode = settings.app_mode;
+    let model_id = llm_model.clone();
+    let ws_id = settings.active_workspace_id.clone();
+    let provider_id_for_db = llm_cfg.id.clone();
+    let session_rec = tauri::async_runtime::spawn_blocking(move || {
+        let fmt = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
+        let now_str = time::OffsetDateTime::now_utc()
+            .format(fmt)
+            .unwrap_or_else(|_| "UTC".to_string());
+        let title = format!("Echo Hybrid Session ({now_str})");
+        db.create_session_with_provider(title, mode, model_id, ws_id, Some(provider_id_for_db))
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)?;
+
+    {
+        let mut sink_guard = state.latest_live_event_sink.lock().expect("sink lock");
+        *sink_guard = Some(on_event.clone());
+    }
+
+    let cancel = CancellationToken::new();
+    let paused_flag = Arc::new(AtomicBool::new(false));
+    let (raw_audio_tx, mut raw_audio_rx) = mpsc::channel::<AudioFrame>(64);
+    let (session_audio_tx, session_audio_rx) = mpsc::channel::<AudioFrame>(64);
+    let (event_tx, mut event_rx) = mpsc::channel::<LiveEvent>(128);
+
+    // Start OS audio capture (16 kHz mono PCM16, processed strictly on-device by Local STT).
+    let audio_cfg = AudioCaptureConfig {
+        mode: settings.audio_mode.clone(),
+        system_device_id: settings.system_device_id.clone(),
+        mic_device_id: settings.mic_device_id.clone(),
+        chunk_ms: 40,
+    };
+    let backend = active_audio_backend();
+    let audio_cancel = cancel.child_token();
+    let audio_diag = state.diagnostics.clone();
+    let audio_err_tx = event_tx.clone();
+    tokio::spawn(async move {
+        if let Err(e) = backend
+            .start_capture(audio_cfg, raw_audio_tx, audio_cancel)
+            .await
+        {
+            audio_diag.set_component_health(
+                ComponentId::Audio,
+                HealthStatus::Unhealthy,
+                Some(&redact_secrets(&e.to_string())),
+            );
+            audio_diag.record_event(
+                EventSeverity::Error,
+                ComponentId::Audio,
+                redact_secrets(&e.to_string()),
+            );
+            let _ = audio_err_tx
+                .send(LiveEvent::Error {
+                    error: e.to_payload(),
+                })
+                .await;
+        }
+    });
+
+    // Hybrid audio bridge: forwards raw PCM frames strictly to local VAD/STT.
+    // PRIVACY INVARIANT: NEVER calls `quota.record_audio_seconds` because zero audio is sent to cloud.
+    let audio_bridge_cancel = cancel.child_token();
+    tokio::spawn(async move {
+        while let Some(frame) = tokio::select! {
+            _ = audio_bridge_cancel.cancelled() => None,
+            f = raw_audio_rx.recv() => f,
+        } {
+            let _ = session_audio_tx.try_send(frame);
+        }
+    });
+
+    let stt_engine_id = stt.engine_id().to_string();
+    let hybrid_cfg = HybridSessionConfig::from_provider_bundle(
+        settings.clone(),
+        stt,
+        &bundle,
+        llm_model.clone(),
+    )
+    .with_workspace_summary(workspace_summary)
+    .with_generation_params(llm_cfg.temperature, llm_cfg.max_output_tokens);
+
+    let handle =
+        HybridSessionManager::start(hybrid_cfg, session_audio_rx, event_tx, cancel.clone());
+
+    let db_fwd = state.db.clone();
+    let quota_fwd = state.quota.clone();
+    let diag_fwd = state.diagnostics.clone();
+    let app_fwd = app.clone();
+    let session_id_fwd = session_rec.id.clone();
+    let model_fwd = llm_model.clone();
+    let provider_id_fwd = llm_cfg.id.clone();
+    let provider_cfg_fwd = llm_cfg.clone();
+    let save_transcripts = settings.privacy.save_transcripts;
+    let fwd_cancel = cancel.clone();
+
+    let event_forwarder = tokio::spawn(async move {
+        let mut prev_prompt_tokens: u64 = 0;
+        let mut prev_response_tokens: u64 = 0;
+        let mut prev_total_tokens: u64 = 0;
+        let mut prev_cost_usd: f64 = 0.0;
+
+        while let Some(ev) = event_rx.recv().await {
+            match &ev {
+                LiveEvent::StateChanged { state: st, detail } => {
+                    let health = match st {
+                        SessionState::Listening
+                        | SessionState::Processing
+                        | SessionState::Responding
+                        | SessionState::Ready => HealthStatus::Healthy,
+                        SessionState::Reconnecting | SessionState::QuotaExceeded => {
+                            HealthStatus::Degraded
+                        }
+                        SessionState::Error => HealthStatus::Unhealthy,
+                        _ => HealthStatus::Unknown,
+                    };
+                    diag_fwd.set_component_health(ComponentId::Session, health, detail.as_deref());
+                    let _ = app_fwd.emit_to(peer_window, "echo://live-event", &ev);
+                }
+                LiveEvent::InputTranscript {
+                    text,
+                    is_final: true,
+                    ..
+                } if save_transcripts => {
+                    let db_c = db_fwd.clone();
+                    let sid = session_id_fwd.clone();
+                    let txt = text.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = db_c.add_turn(&sid, "user", &txt, None);
+                    })
+                    .await;
+                }
+                LiveEvent::QuestionDetected { .. }
+                | LiveEvent::OutputTranscriptDelta { .. }
+                | LiveEvent::Interrupted { .. } => {
+                    let _ = app_fwd.emit_to(peer_window, "echo://live-event", &ev);
+                }
+                LiveEvent::OutputTurnComplete { full_text, .. } => {
+                    let _ = app_fwd.emit_to(peer_window, "echo://live-event", &ev);
+                    if save_transcripts && !full_text.trim().is_empty() {
+                        let db_c = db_fwd.clone();
+                        let sid = session_id_fwd.clone();
+                        let txt = full_text.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            let _ = db_c.add_turn(&sid, "assistant", &txt, None);
+                        })
+                        .await;
+                    }
+                }
+                LiveEvent::UsageUpdate { snapshot } => {
+                    // HybridSessionManager emits cumulative session LLM token totals; convert to
+                    // per-turn deltas so QuotaManager records exact per-provider LLM usage without
+                    // ever counting audio seconds.
+                    let delta_in = snapshot.prompt_tokens.saturating_sub(prev_prompt_tokens);
+                    let delta_out = snapshot
+                        .response_tokens
+                        .saturating_sub(prev_response_tokens);
+                    let delta_total = snapshot.total_tokens.saturating_sub(prev_total_tokens);
+                    let delta_cost = (snapshot.estimated_cost_usd - prev_cost_usd).max(0.0);
+                    prev_prompt_tokens = snapshot.prompt_tokens;
+                    prev_response_tokens = snapshot.response_tokens;
+                    prev_total_tokens = snapshot.total_tokens;
+                    prev_cost_usd = snapshot.estimated_cost_usd;
+
+                    let meta = UsageMetadata {
+                        prompt_tokens: delta_in,
+                        response_tokens: delta_out,
+                        total_tokens: delta_total,
+                        estimated_cost_usd: if delta_cost > 0.0 {
+                            Some(delta_cost)
+                        } else {
+                            None
+                        },
+                        is_local_estimate: true,
+                    };
+                    quota_fwd.record_provider_usage(&provider_id_fwd, &meta);
+
+                    let merged = quota_fwd.snapshot();
+                    let provider_snap = quota_fwd
+                        .provider_usage_snapshots()
+                        .into_iter()
+                        .find(|p| p.provider_id == provider_id_fwd);
+                    let db_c = db_fwd.clone();
+                    let merged_c = merged.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = db_c.save_usage(&merged_c);
+                        if let Some(ps) = provider_snap {
+                            let _ = db_c.save_provider_usage(&ps);
+                        }
+                    })
+                    .await;
+
+                    let merged_ev = LiveEvent::UsageUpdate { snapshot: merged };
+                    let _ = app_fwd.emit_to(peer_window, "echo://live-event", &merged_ev);
+                    let _ = on_event.send(merged_ev);
+
+                    if let Err(limit_err) =
+                        quota_fwd.require_provider_request(&provider_cfg_fwd, &model_fwd)
+                    {
+                        let err_ev = LiveEvent::Error {
+                            error: limit_err.to_payload(),
+                        };
+                        let state_ev = LiveEvent::StateChanged {
+                            state: SessionState::QuotaExceeded,
+                            detail: Some(limit_err.to_string()),
+                        };
+                        let _ = app_fwd.emit_to(peer_window, "echo://live-event", &err_ev);
+                        let _ = app_fwd.emit_to(peer_window, "echo://live-event", &state_ev);
+                        let _ = on_event.send(err_ev);
+                        let _ = on_event.send(state_ev);
+                        fwd_cancel.cancel();
+                        break;
+                    }
+                    continue;
+                }
+                LiveEvent::LatencyUpdate {
+                    capture_ms,
+                    ws_rtt_ms,
+                    first_token_ms,
+                } => {
+                    if *capture_ms > 0.0 {
+                        diag_fwd.record_capture_ms(*capture_ms);
+                    }
+                    if let Some(rtt) = ws_rtt_ms {
+                        diag_fwd.record_ws_rtt_ms(*rtt);
+                    }
+                    if let Some(ft) = first_token_ms {
+                        diag_fwd.record_first_token_ms(*ft);
+                    }
+                }
+                LiveEvent::Warning { code, message } => {
+                    let clean = redact_secrets(message);
+                    let component = if code.contains("STT") {
+                        ComponentId::Audio
+                    } else {
+                        ComponentId::Session
+                    };
+                    diag_fwd.record_event(
+                        EventSeverity::Warn,
+                        component,
+                        format!("[{code}] {clean}"),
+                    );
+                    let _ = app_fwd.emit_to(peer_window, "echo://live-event", &ev);
+                }
+                LiveEvent::Error { error } => {
+                    let msg = redact_secrets(&error.message);
+                    diag_fwd.record_event(EventSeverity::Error, ComponentId::Session, &msg);
+                    if error.code == "QUOTA_EXCEEDED" || error.code == "RATE_LIMITED_429" {
+                        quota_fwd.trip_provider_429(&provider_id_fwd, &msg);
+                        if provider_cfg_fwd.kind == ProviderKind::Gemini {
+                            quota_fwd.trip_429(&msg);
+                        }
+                        if let Some(provider_snap) = quota_fwd
+                            .provider_usage_snapshots()
+                            .into_iter()
+                            .find(|p| p.provider_id == provider_id_fwd)
+                        {
+                            let db_c = db_fwd.clone();
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                let _ = db_c.save_provider_usage(&provider_snap);
+                            })
+                            .await;
+                        }
+                    }
+                    let _ = app_fwd.emit_to(peer_window, "echo://live-event", &ev);
+                }
+                _ => {}
+            }
+
+            let _ = on_event.send(ev);
+        }
+    });
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Session,
+        format!(
+            "Hybrid session started (local STT: {stt_engine_id}, LLM provider: {}, model: {llm_model})",
+            llm_cfg.id
+        ),
+    );
+
+    let mut active_guard = state.active_session.lock().await;
+    *active_guard = Some(ActiveSessionRuntime {
+        session_id: session_rec.id,
+        cancel,
+        handle: SessionDriver::Hybrid(handle),
+        paused: paused_flag,
+        started_at: std::time::Instant::now(),
+        provider_id: llm_cfg.id.clone(),
+        provider_config: llm_cfg,
+        model_id: llm_model,
+        event_forwarder,
+    });
+
+    info!("Hybrid session started (Local STT + Cloud/Text LLM)");
     Ok(())
 }
 
@@ -1199,11 +1738,18 @@ pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> Result<
 pub async fn answer_now(state: State<'_, AppState>) -> Result<(), String> {
     let guard = state.active_session.lock().await;
     if let Some(rt) = guard.as_ref() {
-        state
-            .quota
-            .require_operation(&rt.model_id)
-            .map_err(err_str)?;
-        state.quota.record_request();
+        if rt.handle.is_hybrid() {
+            state
+                .quota
+                .require_provider_request(&rt.provider_config, &rt.model_id)
+                .map_err(err_str)?;
+        } else {
+            state
+                .quota
+                .require_operation(&rt.model_id)
+                .map_err(err_str)?;
+            state.quota.record_request();
+        }
         rt.handle.answer_now(None).await;
         Ok(())
     } else {
@@ -1224,15 +1770,22 @@ pub async fn send_text_query(
         return Ok(());
     }
 
-    // If a Live session is active, send via Live WebSocket
+    // If a Live or Hybrid session is active, route directly through the active session driver
     {
         let guard = state.active_session.lock().await;
         if let Some(rt) = guard.as_ref() {
-            state
-                .quota
-                .require_operation(&rt.model_id)
-                .map_err(err_str)?;
-            state.quota.record_request();
+            if rt.handle.is_hybrid() {
+                state
+                    .quota
+                    .require_provider_request(&rt.provider_config, &rt.model_id)
+                    .map_err(err_str)?;
+            } else {
+                state
+                    .quota
+                    .require_operation(&rt.model_id)
+                    .map_err(err_str)?;
+                state.quota.record_request();
+            }
             rt.handle.send_text(trimmed).await;
             return Ok(());
         }
@@ -1409,16 +1962,16 @@ pub async fn clear_context(state: State<'_, AppState>) -> Result<(), String> {
     }
     let guard = state.active_session.lock().await;
     if let Some(rt) = guard.as_ref() {
-        state
-            .quota
-            .require_operation(&rt.model_id)
-            .map_err(err_str)?;
-        state.quota.record_request();
-        rt.handle
-            .send_text(
-                "Context reset by user. Disregard prior topic unless asked again.".to_string(),
-            )
-            .await;
+        if rt.handle.is_hybrid() {
+            rt.handle.clear_context().await;
+        } else {
+            state
+                .quota
+                .require_operation(&rt.model_id)
+                .map_err(err_str)?;
+            state.quota.record_request();
+            rt.handle.clear_context().await;
+        }
     }
     Ok(())
 }
@@ -1723,6 +2276,8 @@ pub async fn capture_screen_now(
     target_id: Option<String>,
 ) -> Result<CaptureNowResult, String> {
     let settings = state.settings_snapshot();
+    enforce_screen_capture_privacy(&settings).map_err(err_str)?;
+
     let target = match target_id.as_deref() {
         Some(s) if s.starts_with("window:") => {
             let id = s.trim_start_matches("window:").parse::<u32>().unwrap_or(0);
@@ -1757,12 +2312,14 @@ pub async fn capture_screen_now(
     };
 
     if should_send {
-        let active_rt_model = {
+        let active_rt_info = {
             let guard = state.active_session.lock().await;
-            guard.as_ref().map(|rt| rt.model_id.clone())
+            guard
+                .as_ref()
+                .map(|rt| (rt.model_id.clone(), rt.handle.is_hybrid()))
         };
 
-        if let Some(live_model) = active_rt_model {
+        if let Some((live_model, false)) = active_rt_info {
             state
                 .quota
                 .require_operation(&live_model)
@@ -1771,6 +2328,137 @@ pub async fn capture_screen_now(
             let guard = state.active_session.lock().await;
             if let Some(rt) = guard.as_ref() {
                 rt.handle.send_screen_frame(frame.jpeg_bytes).await;
+            }
+        } else if settings.processing_mode == ProcessingMode::Hybrid {
+            // Opt-in Hybrid vision analysis (`hybrid_send_images == true` verified above).
+            let vision_cfg = resolve_active_vision_provider(&state, &settings).await?;
+            let vision_model = if !vision_cfg.default_model.trim().is_empty() {
+                vision_cfg.default_model.trim().to_string()
+            } else {
+                settings.text_model.clone()
+            };
+            state
+                .quota
+                .require_provider_request(&vision_cfg, &vision_model)
+                .map_err(err_str)?;
+
+            let secret = state
+                .secrets
+                .load_secret(&vision_cfg.secret_key_id)
+                .await
+                .map_err(err_str)?
+                .filter(|s| !s.trim().is_empty())
+                .map(SecretString::new);
+            let bundle =
+                ai_providers::build_provider_bundle(vision_cfg.clone(), secret).map_err(err_str)?;
+            let vision = bundle.vision.ok_or_else(|| {
+                err_str(EchoError::Configuration {
+                    message: format!(
+                        "Active provider '{}' does not support vision image analysis.",
+                        vision_cfg.name
+                    ),
+                })
+            })?;
+
+            let sys_prompt = SystemPromptBuilder::build(&PromptContext {
+                app_mode: echo_core::AppMode::ScreenAssistant,
+                answer_profile: settings.answer_profile,
+                language: settings.response_language.clone(),
+                custom_instructions: settings.custom_instructions.clone(),
+                domain_topic: settings.domain_topic.clone(),
+                workspace_summary: None,
+                conversation_topic: None,
+            });
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg_bytes);
+            let turn_id = uuid::Uuid::new_v4().to_string();
+
+            dispatch_live_event(
+                &app,
+                &state,
+                LiveEvent::StateChanged {
+                    state: SessionState::Responding,
+                    detail: None,
+                },
+            );
+
+            match vision
+                .analyze_image(
+                    &vision_model,
+                    "Analyze this captured screen context concisely and answer any visible question.",
+                    "image/jpeg",
+                    &b64,
+                    Some(&sys_prompt),
+                    CancellationToken::new(),
+                )
+                .await
+            {
+                Ok(output) => {
+                    state.quota.record_image_frames(&vision_model, 1);
+                    let usage = output.usage.unwrap_or(UsageMetadata {
+                        is_local_estimate: true,
+                        ..Default::default()
+                    });
+                    state.quota.record_provider_usage(&vision_cfg.id, &usage);
+                    let snap = state.quota.snapshot();
+                    let provider_snap = state
+                        .quota
+                        .provider_usage_snapshots()
+                        .into_iter()
+                        .find(|p| p.provider_id == vision_cfg.id);
+                    let db = state.db.clone();
+                    let snap_c = snap.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = db.save_usage(&snap_c);
+                        if let Some(ps) = provider_snap {
+                            let _ = db.save_provider_usage(&ps);
+                        }
+                    })
+                    .await;
+
+                    dispatch_live_event(
+                        &app,
+                        &state,
+                        LiveEvent::OutputTurnComplete {
+                            turn_id,
+                            full_text: output.full_text,
+                        },
+                    );
+                    dispatch_live_event(&app, &state, LiveEvent::UsageUpdate { snapshot: snap });
+                    let next_state = if active_rt_info.is_some() {
+                        SessionState::Listening
+                    } else {
+                        SessionState::Idle
+                    };
+                    dispatch_live_event(
+                        &app,
+                        &state,
+                        LiveEvent::StateChanged {
+                            state: next_state,
+                            detail: None,
+                        },
+                    );
+                }
+                Err(e) => {
+                    let clean = redact_secrets(&e.to_string());
+                    if matches!(
+                        e,
+                        EchoError::QuotaExhausted { .. } | EchoError::RateLimited { .. }
+                    ) {
+                        state.quota.trip_provider_429(&vision_cfg.id, &clean);
+                        if vision_cfg.kind == ProviderKind::Gemini {
+                            state.quota.trip_429(&clean);
+                        }
+                        persist_provider_usage(&state, &vision_cfg.id).await;
+                    }
+                    dispatch_live_event(
+                        &app,
+                        &state,
+                        LiveEvent::Error {
+                            error: e.to_payload(),
+                        },
+                    );
+                    return Err(err_str(e));
+                }
             }
         } else if settings.screen_capture.enabled {
             state
@@ -2374,6 +3062,521 @@ pub async fn get_provider_usage(
     Ok(state.quota.provider_usage_snapshots())
 }
 
+#[tauri::command]
+pub async fn list_stt_models(state: State<'_, AppState>) -> Result<Vec<LocalSttModelDto>, String> {
+    let settings = state.settings_snapshot();
+    let models_dir = state.resolve_models_dir(&settings);
+    let db = state.db.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mgr = ModelManager::new(models_dir);
+        let statuses = mgr.list_models_status()?;
+        let db_hashes: HashMap<String, Option<String>> = db
+            .list_local_models()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.id, r.sha256))
+            .collect();
+
+        Ok::<_, EchoError>(
+            statuses
+                .into_iter()
+                .map(|st| {
+                    let db_sha = db_hashes.get(&st.info.id).cloned().flatten();
+                    model_status_to_dto(st, db_sha)
+                })
+                .collect(),
+        )
+    })
+    .await
+    .map_err(|e| format!("STT model listing task failed: {e}"))?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn download_stt_model(
+    window: Window,
+    state: State<'_, AppState>,
+    model_id: String,
+    on_progress: Channel<ModelDownloadProgressEvent>,
+) -> Result<LocalSttModelDto, String> {
+    require_main_window(&window)?;
+    let canonical_id = resolve_catalog_model_id(&model_id);
+    let catalog_info = WhisperModelCatalog::find(&canonical_id).ok_or_else(|| {
+        err_str(EchoError::Configuration {
+            message: format!("Unknown Whisper model ID: '{model_id}'."),
+        })
+    })?;
+
+    let settings = state.settings_snapshot();
+    let models_dir = state.resolve_models_dir(&settings);
+    let cancel = CancellationToken::new();
+
+    {
+        let mut downloads = state.model_downloads.lock().await;
+        if let Some(prev) = downloads.insert(canonical_id.clone(), cancel.clone()) {
+            prev.cancel();
+        }
+    }
+
+    let _ = on_progress.send(ModelDownloadProgressEvent {
+        model_id: canonical_id.clone(),
+        downloaded_bytes: 0,
+        total_bytes: Some(catalog_info.size_bytes),
+        status: "downloading".to_string(),
+        error: None,
+    });
+
+    let mgr = ModelManager::new(models_dir);
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_downloaded: u64 = 0;
+    let mut last_total: Option<u64> = Some(catalog_info.size_bytes);
+    let progress_channel = on_progress.clone();
+
+    let result = mgr
+        .download_model(
+            &canonical_id,
+            |prog| {
+                last_downloaded = prog.downloaded_bytes;
+                last_total = prog.total_bytes;
+                let now = Instant::now();
+                let is_complete = prog
+                    .total_bytes
+                    .is_some_and(|total| total > 0 && prog.downloaded_bytes >= total);
+                if is_complete || now.duration_since(last_emit) >= Duration::from_millis(100) {
+                    last_emit = now;
+                    let _ = progress_channel.send(ModelDownloadProgressEvent {
+                        model_id: prog.model_id,
+                        downloaded_bytes: prog.downloaded_bytes,
+                        total_bytes: prog.total_bytes,
+                        status: "downloading".to_string(),
+                        error: None,
+                    });
+                }
+            },
+            cancel.clone(),
+        )
+        .await;
+
+    {
+        let mut downloads = state.model_downloads.lock().await;
+        if !cancel.is_cancelled() {
+            downloads.remove(&canonical_id);
+        }
+    }
+
+    match result {
+        Ok(final_path) => {
+            let installed_bytes = tokio::fs::metadata(&final_path)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(catalog_info.size_bytes);
+            let path_str = final_path.to_string_lossy().into_owned();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+            let db_record = LocalModelRecord {
+                id: catalog_info.id.clone(),
+                kind: "stt_whisper_ggml".to_string(),
+                filename: catalog_info.filename.clone(),
+                path: path_str.clone(),
+                size_bytes: installed_bytes,
+                sha256: catalog_info.sha256.clone(),
+                license: catalog_info.license.clone(),
+                installed_at: now,
+            };
+            let db = state.db.clone();
+            tauri::async_runtime::spawn_blocking(move || db.upsert_local_model(&db_record))
+                .await
+                .map_err(|e| format!("DB task failed: {e}"))?
+                .map_err(err_str)?;
+
+            let _ = on_progress.send(ModelDownloadProgressEvent {
+                model_id: canonical_id.clone(),
+                downloaded_bytes: installed_bytes,
+                total_bytes: Some(installed_bytes),
+                status: "completed".to_string(),
+                error: None,
+            });
+
+            state.diagnostics.record_event(
+                EventSeverity::Info,
+                ComponentId::Audio,
+                format!(
+                    "Downloaded local Whisper STT model '{}' ({installed_bytes} bytes)",
+                    catalog_info.id
+                ),
+            );
+
+            Ok(LocalSttModelDto {
+                id: catalog_info.id,
+                filename: catalog_info.filename,
+                display_name: catalog_info.display_name,
+                size_bytes: catalog_info.size_bytes,
+                ram_required_mb: catalog_info.ram_required_mb,
+                languages: catalog_info.languages,
+                license: catalog_info.license,
+                recommended: catalog_info.recommended,
+                installed: true,
+                installed_path: Some(path_str),
+                installed_bytes: Some(installed_bytes),
+                download_url: catalog_info.download_url,
+                sha256: catalog_info.sha256.unwrap_or_default(),
+            })
+        }
+        Err(e) => {
+            let clean = redact_secrets(&e.to_string());
+            if cancel.is_cancelled() {
+                let _ = on_progress.send(ModelDownloadProgressEvent {
+                    model_id: canonical_id.clone(),
+                    downloaded_bytes: last_downloaded,
+                    total_bytes: last_total,
+                    status: "cancelled".to_string(),
+                    error: None,
+                });
+                state.diagnostics.record_event(
+                    EventSeverity::Info,
+                    ComponentId::Audio,
+                    format!("Cancelled local Whisper STT model download '{canonical_id}'"),
+                );
+            } else {
+                let _ = on_progress.send(ModelDownloadProgressEvent {
+                    model_id: canonical_id.clone(),
+                    downloaded_bytes: last_downloaded,
+                    total_bytes: last_total,
+                    status: "error".to_string(),
+                    error: Some(clean.clone()),
+                });
+                state.diagnostics.record_event(
+                    EventSeverity::Warn,
+                    ComponentId::Audio,
+                    format!("Failed local Whisper STT model download '{canonical_id}': {clean}"),
+                );
+            }
+            Err(err_str(e))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_model_download(
+    window: Window,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    let canonical_id = resolve_catalog_model_id(&model_id);
+    let raw_trimmed = model_id.trim().to_string();
+
+    let mut cancelled_any = false;
+    {
+        let mut downloads = state.model_downloads.lock().await;
+        if let Some(tok) = downloads.remove(&canonical_id) {
+            tok.cancel();
+            cancelled_any = true;
+        }
+        if raw_trimmed != canonical_id
+            && let Some(tok) = downloads.remove(&raw_trimmed)
+        {
+            tok.cancel();
+            cancelled_any = true;
+        }
+    }
+
+    if cancelled_any {
+        state.diagnostics.record_event(
+            EventSeverity::Info,
+            ComponentId::Audio,
+            format!("Requested cancellation for STT model download '{canonical_id}'"),
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_stt_model(
+    window: Window,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    let canonical_id = resolve_catalog_model_id(&model_id);
+
+    {
+        let mut downloads = state.model_downloads.lock().await;
+        if let Some(tok) = downloads.remove(&canonical_id) {
+            tok.cancel();
+        }
+    }
+
+    let settings = state.settings_snapshot();
+    let models_dir = state.resolve_models_dir(&settings);
+    let mgr = ModelManager::new(models_dir);
+    mgr.delete_model(&canonical_id).await.map_err(err_str)?;
+
+    let db = state.db.clone();
+    let id_for_db = canonical_id.clone();
+    tauri::async_runtime::spawn_blocking(move || db.delete_local_model(&id_for_db))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Audio,
+        format!("Deleted local Whisper STT model '{canonical_id}'"),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn import_local_stt_model(
+    window: Window,
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<LocalSttModelDto, String> {
+    require_main_window(&window)?;
+    let settings = state.settings_snapshot();
+    let models_dir = state.resolve_models_dir(&settings);
+    let mgr = ModelManager::new(models_dir);
+
+    let info = mgr
+        .import_local_model(Path::new(&source_path))
+        .await
+        .map_err(err_str)?;
+    let final_path = mgr.resolve_model_path(&info.id).map_err(err_str)?;
+    let path_str = final_path.to_string_lossy().into_owned();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    let db_record = LocalModelRecord {
+        id: info.id.clone(),
+        kind: "stt_whisper_ggml".to_string(),
+        filename: info.filename.clone(),
+        path: path_str.clone(),
+        size_bytes: info.size_bytes,
+        sha256: info.sha256.clone(),
+        license: info.license.clone(),
+        installed_at: now,
+    };
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.upsert_local_model(&db_record))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Audio,
+        format!(
+            "Imported local Whisper STT model '{}' ({} bytes)",
+            info.id, info.size_bytes
+        ),
+    );
+
+    Ok(LocalSttModelDto {
+        id: info.id,
+        filename: info.filename,
+        display_name: info.display_name,
+        size_bytes: info.size_bytes,
+        ram_required_mb: info.ram_required_mb,
+        languages: info.languages,
+        license: info.license,
+        recommended: info.recommended,
+        installed: true,
+        installed_path: Some(path_str),
+        installed_bytes: Some(info.size_bytes),
+        download_url: info.download_url,
+        sha256: info.sha256.unwrap_or_default(),
+    })
+}
+
+#[tauri::command]
+pub async fn test_local_stt(
+    window: Window,
+    state: State<'_, AppState>,
+) -> Result<LocalSttStatusDto, String> {
+    require_main_window(&window)?;
+    let settings = state.settings_snapshot();
+    let backend = settings.local_stt.backend;
+    let started = Instant::now();
+
+    match backend {
+        LocalSttBackendKind::WhisperServer => {
+            let stt = match WhisperServerStt::from_settings(&settings.local_stt) {
+                Ok(s) => s,
+                Err(e) => {
+                    let clean = redact_secrets(&e.to_string());
+                    state.diagnostics.record_event(
+                        EventSeverity::Warn,
+                        ComponentId::Audio,
+                        format!("Local whisper-server configuration invalid: {clean}"),
+                    );
+                    return Ok(LocalSttStatusDto {
+                        ok: false,
+                        backend,
+                        message: clean,
+                        latency_ms: Some(started.elapsed().as_millis() as u64),
+                    });
+                }
+            };
+
+            match stt.health_check(CancellationToken::new()).await {
+                Ok(()) => {
+                    let latency = started.elapsed().as_millis() as u64;
+                    state.diagnostics.set_component_health(
+                        ComponentId::Audio,
+                        HealthStatus::Healthy,
+                        Some("Local whisper-server reachable"),
+                    );
+                    state.diagnostics.record_event(
+                        EventSeverity::Info,
+                        ComponentId::Audio,
+                        format!("Local whisper-server health check passed ({latency} ms)"),
+                    );
+                    Ok(LocalSttStatusDto {
+                        ok: true,
+                        backend,
+                        message: format!(
+                            "Connected to local whisper-server ({}).",
+                            stt.inference_url()
+                        ),
+                        latency_ms: Some(latency),
+                    })
+                }
+                Err(e) => {
+                    let clean = redact_secrets(&e.to_string());
+                    let latency = started.elapsed().as_millis() as u64;
+                    state.diagnostics.record_event(
+                        EventSeverity::Warn,
+                        ComponentId::Audio,
+                        format!("Local whisper-server health check failed: {clean}"),
+                    );
+                    Ok(LocalSttStatusDto {
+                        ok: false,
+                        backend,
+                        message: clean,
+                        latency_ms: Some(latency),
+                    })
+                }
+            }
+        }
+        LocalSttBackendKind::WhisperCli => {
+            let Some(cli_path) = settings
+                .local_stt
+                .cli_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+            else {
+                return Ok(LocalSttStatusDto {
+                    ok: false,
+                    backend,
+                    message: "whisper-cli executable path is not configured.".to_string(),
+                    latency_ms: Some(started.elapsed().as_millis() as u64),
+                });
+            };
+
+            let models_dir = state.resolve_models_dir(&settings);
+            let canonical_model_id = resolve_catalog_model_id(&settings.local_stt.model_id);
+            let model_path = match ModelManager::new(models_dir)
+                .resolve_model_path(&canonical_model_id)
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    return Ok(LocalSttStatusDto {
+                        ok: false,
+                        backend,
+                        message: redact_secrets(&e.to_string()),
+                        latency_ms: Some(started.elapsed().as_millis() as u64),
+                    });
+                }
+            };
+
+            let model_exists = std::fs::symlink_metadata(&model_path)
+                .map(|m| m.is_file() && !m.file_type().is_symlink())
+                .unwrap_or(false);
+            if !model_exists {
+                return Ok(LocalSttStatusDto {
+                    ok: false,
+                    backend,
+                    message: format!(
+                        "Selected Whisper model '{}' is not installed at '{}'. Download or import it first.",
+                        canonical_model_id,
+                        model_path.display()
+                    ),
+                    latency_ms: Some(started.elapsed().as_millis() as u64),
+                });
+            }
+
+            let mut cmd = tokio::process::Command::new(&cli_path);
+            cmd.arg("--help")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            match cmd.spawn() {
+                Ok(child) => {
+                    let wait_res =
+                        tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
+                            .await;
+                    let latency = started.elapsed().as_millis() as u64;
+                    match wait_res {
+                        Ok(Ok(_)) => {
+                            state.diagnostics.record_event(
+                                EventSeverity::Info,
+                                ComponentId::Audio,
+                                format!("whisper-cli health check passed ({latency} ms)"),
+                            );
+                            Ok(LocalSttStatusDto {
+                                ok: true,
+                                backend,
+                                message: format!(
+                                    "whisper-cli executable verified and model '{}' is ready.",
+                                    canonical_model_id
+                                ),
+                                latency_ms: Some(latency),
+                            })
+                        }
+                        Ok(Err(e)) => Ok(LocalSttStatusDto {
+                            ok: false,
+                            backend,
+                            message: format!("Failed waiting for whisper-cli: {e}"),
+                            latency_ms: Some(latency),
+                        }),
+                        Err(_) => Ok(LocalSttStatusDto {
+                            ok: false,
+                            backend,
+                            message: "whisper-cli health check timed out after 5 seconds."
+                                .to_string(),
+                            latency_ms: Some(latency),
+                        }),
+                    }
+                }
+                Err(e) => Ok(LocalSttStatusDto {
+                    ok: false,
+                    backend,
+                    message: format!("Failed to launch whisper-cli '{cli_path}': {e}"),
+                    latency_ms: Some(started.elapsed().as_millis() as u64),
+                }),
+            }
+        }
+        LocalSttBackendKind::WhisperInProcess => Ok(LocalSttStatusDto {
+            ok: false,
+            backend,
+            message: "In-process Whisper engine is not bundled in v0.3.0. Please configure an external local 'whisper-server' or 'whisper-cli' backend."
+                .to_string(),
+            latency_ms: Some(0),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2549,5 +3752,97 @@ mod tests {
         assert!(!cleaned.contains(raw));
         assert!(!cleaned.contains("sk-ant-api03-abcdef1234567890_xyz"));
         assert!(cleaned.contains("[REDACTED_API_KEY]"));
+    }
+
+    #[test]
+    fn hybrid_screen_capture_privacy_is_enforced_by_default() {
+        // Cloud mode allows screen capture.
+        let cloud_settings = AppSettings::default();
+        assert!(enforce_screen_capture_privacy(&cloud_settings).is_ok());
+
+        // Hybrid mode blocks screen capture by default (`hybrid_send_images == false`).
+        let mut hybrid_settings = AppSettings {
+            processing_mode: ProcessingMode::Hybrid,
+            ..Default::default()
+        };
+        assert!(!hybrid_settings.local_stt.hybrid_send_images);
+        let err = enforce_screen_capture_privacy(&hybrid_settings)
+            .expect_err("Hybrid mode must block screen capture by default");
+        assert!(matches!(err, EchoError::Configuration { .. }));
+        assert!(
+            err.to_string()
+                .contains("Screen capture in Hybrid Mode is disabled by default for privacy")
+        );
+
+        // Opting in explicitly permits screen capture in Hybrid mode.
+        hybrid_settings.local_stt.hybrid_send_images = true;
+        assert!(enforce_screen_capture_privacy(&hybrid_settings).is_ok());
+
+        // Offline mode always rejects cloud screen capture.
+        let offline_settings = AppSettings {
+            processing_mode: ProcessingMode::Offline,
+            ..Default::default()
+        };
+        let offline_err = enforce_screen_capture_privacy(&offline_settings)
+            .expect_err("Offline mode must block cloud screen capture");
+        assert!(matches!(offline_err, EchoError::Configuration { .. }));
+    }
+
+    #[test]
+    fn build_hybrid_stt_provider_validates_backends_and_loopback() {
+        let tmp_models =
+            std::env::temp_dir().join(format!("echo_hybrid_stt_test_{}", uuid::Uuid::new_v4()));
+
+        // Default loopback WhisperServer succeeds.
+        let settings = AppSettings::default();
+        let stt = build_hybrid_stt_provider(&settings, &tmp_models)
+            .expect("loopback whisper-server should build");
+        assert_eq!(stt.engine_id(), "whisper_server");
+        assert!(stt.is_local());
+
+        // Non-loopback WhisperServer URL is strictly rejected.
+        let mut remote_server = AppSettings::default();
+        remote_server.local_stt.server_url = Some("https://stt.example.com".to_string());
+        let remote_err = build_hybrid_stt_provider(&remote_server, &tmp_models)
+            .err()
+            .expect("remote whisper-server URL must be rejected");
+        assert!(matches!(remote_err, EchoError::Configuration { .. }));
+
+        // WhisperCli rejects missing model file clearly.
+        let mut cli_settings = AppSettings::default();
+        cli_settings.local_stt.backend = LocalSttBackendKind::WhisperCli;
+        cli_settings.local_stt.cli_path = Some("whisper-cli".to_string());
+        let cli_err = build_hybrid_stt_provider(&cli_settings, &tmp_models)
+            .err()
+            .expect("missing model file must be rejected for whisper_cli");
+        assert!(matches!(cli_err, EchoError::Configuration { .. }));
+
+        // WhisperInProcess returns a clear v0.3.0 Configuration error.
+        let mut in_proc = AppSettings::default();
+        in_proc.local_stt.backend = LocalSttBackendKind::WhisperInProcess;
+        let in_proc_err = build_hybrid_stt_provider(&in_proc, &tmp_models)
+            .err()
+            .expect("whisper_in_process must return clear error in v0.3.0");
+        assert!(matches!(in_proc_err, EchoError::Configuration { .. }));
+        assert!(in_proc_err.to_string().contains("v0.3.0"));
+    }
+
+    #[test]
+    fn resolve_catalog_model_id_and_default_models_dir() {
+        assert_eq!(
+            resolve_catalog_model_id("ggml-large-v3-turbo-q5_0"),
+            "ggml-large-v3-turbo-q5_0"
+        );
+        assert_eq!(
+            resolve_catalog_model_id("large-v3-turbo-q5_0"),
+            "ggml-large-v3-turbo-q5_0"
+        );
+        assert_eq!(
+            resolve_catalog_model_id("custom-imported"),
+            "custom-imported"
+        );
+
+        let dir = AppState::default_models_dir(Path::new("/var/lib/echo-ai"));
+        assert_eq!(dir, Path::new("/var/lib/echo-ai").join("models"));
     }
 }

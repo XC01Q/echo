@@ -10,6 +10,7 @@ use echo_core::AppSettings;
 use knowledge_base::KnowledgeBaseStore;
 use quota_manager::QuotaManager;
 use secure_storage::KeyringSecretStore;
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -93,6 +94,12 @@ fn shutdown_and_exit(app_h: tauri::AppHandle) {
                 prev.cancel.cancel();
             }
         }
+        {
+            let mut downloads = state.model_downloads.lock().await;
+            for (_, token) in downloads.drain() {
+                token.cancel();
+            }
+        }
         stop_session_internal(&app_h, &state).await;
         app_h.exit(0);
     });
@@ -146,7 +153,7 @@ pub fn run() {
         .ok();
 
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("echo_ai=info,gemini_client=info,session_manager=info")
+        .with_env_filter("echo_ai=info,gemini_client=info,session_manager=info,local_stt=info")
         .try_init();
 
     tauri::Builder::default()
@@ -202,6 +209,7 @@ pub fn run() {
             }
 
             let state = AppState {
+                app_data_dir,
                 db,
                 kb,
                 kb_cache_dir,
@@ -211,6 +219,7 @@ pub fn run() {
                 settings: Arc::new(Mutex::new(settings)),
                 active_session: Arc::new(AsyncMutex::new(None)),
                 audio_test: Arc::new(AsyncMutex::new(None)),
+                model_downloads: Arc::new(AsyncMutex::new(HashMap::new())),
                 latest_live_event_sink: Arc::new(Mutex::new(None)),
                 last_screen_thumb: Arc::new(Mutex::new(None)),
                 is_shutting_down: Arc::new(AtomicBool::new(false)),
@@ -276,6 +285,12 @@ pub fn run() {
             commands::test_provider_connection,
             commands::discover_provider_models,
             commands::get_provider_usage,
+            commands::list_stt_models,
+            commands::download_stt_model,
+            commands::cancel_model_download,
+            commands::delete_stt_model,
+            commands::import_local_stt_model,
+            commands::test_local_stt,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Echo AI Tauri application");

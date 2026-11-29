@@ -12,7 +12,72 @@ For the full compatibility analysis, license comparison (MIT vs. Apache-2.0 vs. 
 
 ---
 
-## 1. Bundled Resources, Fonts, Icons & Embedded Databases
+## 1. External Optional Runtime Components (`v0.3.0` Hybrid Mode — User-Installed)
+
+Echo AI does **not** bundle or redistribute `whisper.cpp` binaries or OpenAI Whisper model weights inside the application installer. When a user opts into Hybrid Mode and installs `whisper-server` / `whisper-cli` or downloads official `ggerganov/whisper.cpp` GGML `.bin` models, the following upstream MIT licenses apply:
+
+### 1.1 whisper.cpp (`whisper-server` / `whisper-cli`)
+
+- **Upstream Repository:** <https://github.com/ggml-org/whisper.cpp> (legacy path: <https://github.com/ggerganov/whisper.cpp>)
+- **License:** `MIT`
+
+```text
+MIT License
+
+Copyright (c) 2023-2024 The ggml authors
+Copyright (c) 2022-2023 Georgi Gerganov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 1.2 OpenAI Whisper Models (GGML `.bin` Weights)
+
+- **Upstream Repository:** <https://github.com/openai/whisper> (GGML conversions at <https://huggingface.co/ggerganov/whisper.cpp>)
+- **License:** `MIT`
+
+```text
+MIT License
+
+Copyright (c) 2022 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## 2. Bundled Resources, Fonts, Icons & Embedded Databases
 
 | Resource | Version / Files | License | Upstream / Owner | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -25,7 +90,7 @@ For the full compatibility analysis, license comparison (MIT vs. Apache-2.0 vs. 
 
 ---
 
-## 2. MPL-2.0 Source Code Availability Notice
+## 3. MPL-2.0 Source Code Availability Notice
 
 Echo AI's Rust desktop binary statically links the following **unmodified** third-party crates licensed under the **Mozilla Public License 2.0 (`MPL-2.0`)** as part of a Larger Work pursuant to MPL-2.0 Section 3.3 (pulled in transitively by Tauri):
 
@@ -45,9 +110,9 @@ Additionally, the frontend build pipeline uses `lightningcss@1.33.0` (`MPL-2.0`,
 
 ---
 
-## 3. Preserved Upstream Component Notices
+## 4. Preserved Upstream Component Notices
 
-### 3.1 KaTeX (`katex@0.16.47`) & KaTeX Fonts
+### 4.1 KaTeX (`katex@0.16.47`) & KaTeX Fonts
 
 ```text
 The MIT License (MIT)
@@ -75,7 +140,7 @@ SOFTWARE.
 
 **KaTeX Font Software Notice (`OFL-1.1`):** The KaTeX font files bundled in `dist/assets/KaTeX_*` are distributed under the **SIL Open Font License, Version 1.1** (<https://scripts.sil.org/OFL>, SPDX: `OFL-1.1`). They are bundled unmodified with Echo AI, retain their original Reserved Font Names, and are not sold individually. See <https://github.com/KaTeX/katex-fonts> for upstream font sources and full OFL-1.1 attribution.
 
-### 3.2 Lucide Icons (`lucide-react@0.511.0`)
+### 4.2 Lucide Icons (`lucide-react@0.511.0`)
 
 ```text
 ISC License
@@ -95,7 +160,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### 3.3 Bundled SQLite (`3.54.1`)
+### 4.3 Bundled SQLite (`3.54.1`)
 
 ```text
 2001-09-15
@@ -106,7 +171,7 @@ a legal notice, here is a blessing:
    May you share freely, never taking more than you give.
 ```
 
-### 3.4 Cryptography Components (`ring@0.17.14`, `aws-lc-rs@1.19.0`, `aws-lc-sys@0.47.0`)
+### 4.4 Cryptography Components (`ring@0.17.14`, `aws-lc-rs@1.19.0`, `aws-lc-sys@0.47.0`)
 
 **`ring@0.17.14`** (`Apache-2.0 AND ISC`, <https://github.com/briansmith/ring>):
 ```text
@@ -123,7 +188,7 @@ for the license to code that was sourced from the once_cell project.
 
 **`aws-lc-rs@1.19.0` & `aws-lc-sys@0.47.0`** (`ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)`, <https://github.com/aws/aws-lc-rs>): Permissive cryptographic bindings and AWS-LC / BoringSSL / OpenSSL-derived code licensed under Apache-2.0, ISC, MIT, BSD-3-Clause, and MIT-0.
 
-### 3.5 Unicode Data & ICU4X Components (`Unicode-3.0`)
+### 4.5 Unicode Data & ICU4X Components (`Unicode-3.0`)
 
 The following 19 crates (`icu_collections`, `icu_locale_core`, `icu_normalizer`, `icu_normalizer_data`, `icu_properties`, `icu_properties_data`, `icu_provider`, `litemap`, `potential_utf`, `tinystr`, `unicode-ident`, `writeable`, `yoke`, `yoke-derive`, `zerofrom`, `zerofrom-derive`, `zerotrie`, `zerovec`, `zerovec-derive`) include Unicode License v3 notice requirements:
 
@@ -176,7 +241,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ```
 
-### 3.6 `cfg_aliases@0.2.2` Upstream Notice
+### 4.6 `cfg_aliases@0.2.2` Upstream Notice
 
 ```text
 # 3rd Party Notices
@@ -207,7 +272,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 ---
 ```
 
-### 3.7 `uds_windows@1.2.1` Upstream Notice
+### 4.7 `uds_windows@1.2.1` Upstream Notice
 
 ```text
 Third Party Notices
@@ -287,11 +352,11 @@ DEALINGS IN THE SOFTWARE.
 
 ---
 
-## 4. Rust Third-Party Dependencies
+## 5. Rust Third-Party Dependencies
 
 Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-party crate entries** (571 unique crates; 352 active on `x86_64-pc-windows-msvc`, 505 active on `x86_64-unknown-linux-gnu`). Where crates are multi-licensed with `OR` (e.g., `MIT OR Apache-2.0`, `MIT OR Apache-2.0 OR LGPL-2.1-or-later`), Echo AI elects the **MIT** (or permissive) option.
 
-### 4.1 Direct Rust Dependencies (29 crates)
+### 5.1 Direct Rust Dependencies (29 crates)
 
 | Crate | Version | Kind | License (SPDX) | Repository |
 | :--- | :--- | :--- | :--- | :--- |
@@ -325,7 +390,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `xcap` | `0.9.10` | direct | `Apache-2.0` | https://github.com/nashaofu/xcap |
 | `zip` | `9.9.0` | direct | `MIT OR Apache-2.0` | https://github.com/zip-rs/zip2 |
 
-### 4.2 Complete Rust Third-Party Inventory — Direct & Transitive (672 entries)
+### 5.2 Complete Rust Third-Party Inventory — Direct & Transitive (672 entries)
 
 <details>
 <summary>Expand complete table of all 672 Rust third-party crate entries in Cargo.lock</summary>
@@ -1010,11 +1075,11 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 
 ---
 
-## 5. Frontend / npm Third-Party Dependencies
+## 6. Frontend / npm Third-Party Dependencies
 
 Summary from `package-lock.json` & `node_modules/`: **375 package entries** (367 unique packages): **128 production packages** (bundled into `dist/`) and **247 development/build/test packages** (not distributed in release installers).
 
-### 5.1 Direct Production npm Dependencies (10 packages)
+### 6.1 Direct Production npm Dependencies (10 packages)
 
 | Package | Version | License (SPDX) | Repository |
 | :--- | :--- | :--- | :--- |
@@ -1029,7 +1094,7 @@ Summary from `package-lock.json` & `node_modules/`: **375 package entries** (367
 | `remark-gfm` | `4.0.1` | `MIT` | https://github.com/remarkjs/remark-gfm |
 | `remark-math` | `6.0.0` | `MIT` | https://github.com/remarkjs/remark-math/tree/main/packages/remark-math |
 
-### 5.2 Transitive Production npm Dependencies (118 packages)
+### 6.2 Transitive Production npm Dependencies (118 packages)
 
 <details>
 <summary>Expand complete table of all 118 transitive production npm packages</summary>
@@ -1157,7 +1222,7 @@ Summary from `package-lock.json` & `node_modules/`: **375 package entries** (367
 
 </details>
 
-### 5.3 Development & Build-Time npm Dependencies (247 packages — Not Shipped in Release Binaries)
+### 6.3 Development & Build-Time npm Dependencies (247 packages — Not Shipped in Release Binaries)
 
 <details>
 <summary>Expand complete table of all 247 development/build/test npm packages</summary>
@@ -1416,7 +1481,7 @@ Summary from `package-lock.json` & `node_modules/`: **375 package entries** (367
 
 ---
 
-## 6. Standard License Texts Referenced by Bundled Components
+## 7. Standard License Texts Referenced by Bundled Components
 
 The complete texts of licenses requiring reproduction with distributed binaries are included below (extracted directly from the installed packages in this repository's build environment).
 

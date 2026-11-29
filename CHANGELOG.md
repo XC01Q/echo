@@ -4,6 +4,27 @@ All notable changes to Echo AI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased (Hybrid Intelligence)
+
+### Added
+- **Local Speech-to-Text & Model Management (`crates/local-stt`):**
+  - Added `WhisperServerStt` (loopback `http://127.0.0.1:8178/inference` multipart WAV client with `redirect::Policy::none()`) and `WhisperCliStt` (`whisper-cli` subprocess runner). `whisper_in_process` remains planned/unsupported in `v0.3.0` and returns a clear configuration error.
+  - Added pure-Rust two-stage `SpeechSegmenter` VAD (adaptive RMS noise-floor tracking + Zero-Crossing Rate gate, bounded pre-roll, silence hangover, post-roll, and `max_utterance_ms` hard cap).
+  - Added multilingual (`EN` / `UK` / `RU`) `QuestionDetector` and debounced, deduplicated `ConversationContextManager`.
+  - Added `WhisperModelCatalog` (`ggml-tiny-q5_1` through `ggml-large-v3-q5_0`, recommending `ggml-large-v3-turbo-q5_0` for `en`/`uk`/`ru`), resumable HTTPS HuggingFace downloads, `Sha256Hasher` verification, and safe manual `.bin` import.
+- **Hybrid Session Orchestration (`crates/session-manager/src/hybrid.rs`):**
+  - Added `HybridSessionManager` wiring `SpeechSegmenter` → local `SpeechToTextProvider` → `QuestionDetector` / `ConversationContextManager` → `TextGenerationProvider` with mode-specific behavior (`LiveTranscription` 0 LLM calls, `ManualAnswer` `AnswerNow`-only, and debounced/deduplicated auto-answering for `AutoAnswer`/`MeetingAssistant`/`StudyAssistant`/`Translation`/`ScreenAssistant`), `CancellationToken` cancellation, and `audio_seconds_sent == 0` / `image_frames_sent == 0` accounting.
+  - Verified end-to-end with offline mock loopback `whisper-server` + LLM integration tests (`tests/mock-server/tests/hybrid_pipeline_tests.rs`).
+- **Persistence & Desktop UI (`src-tauri`, `src/`):**
+  - Added `v3_hybrid_stt` transactional SQLite migration (`local_models` table), `VadSettings`, and `LocalSttSettings` (`hybrid_send_images = false` by default).
+  - Added `src/views/LocalModelsView.tsx` for catalog management, model download/import, VAD tuning, and `whisper-server` / `whisper-cli` setup (with SHA-256 verification handled in `crates/local-stt` / `ModelManager` when a catalog entry specifies `sha256`), plus Hybrid mode controls in `DashboardView`, `LiveSessionView`, and `ProvidersView`.
+- **Documentation & Notices:**
+  - Added [`docs/LOCAL_STT.md`](./docs/LOCAL_STT.md) and [`docs/HYBRID_MODE.md`](./docs/HYBRID_MODE.md), and added MIT attributions for `whisper.cpp` and OpenAI Whisper models to [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+
+### Security
+- **Loopback-Only Audio Boundary (`validate_loopback_stt_url`):** Enforced strict `localhost` / `127.0.0.1` / `[::1]` validation (no embedded credentials, no redirects) for `whisper-server` so raw audio never leaves the device.
+- **Allowlisted Model Downloads & Safe Imports:** Restricted model downloads to `https://huggingface.co` and `https://*.hf.co` with symlink and path-traversal (`..`) rejection on manual `.bin` imports.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

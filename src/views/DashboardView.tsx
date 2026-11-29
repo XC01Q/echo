@@ -18,7 +18,9 @@ interface DashboardViewProps {
   providers: ProviderSummary[];
   t: TranslationDict;
   onStartListening: () => void;
-  onNavigate: (tab: 'live' | 'settings' | 'history' | 'usage' | 'models' | 'providers') => void;
+  onNavigate: (
+    tab: 'live' | 'settings' | 'history' | 'usage' | 'models' | 'local_models' | 'providers'
+  ) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -35,6 +37,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     providers.find((p) => p.config.id === settings.active_llm_provider_id) ??
     providers.find((p) => p.config.id === 'default-gemini') ??
     null;
+
+  const sttLabel =
+    settings.active_stt_engine === 'whisper_server'
+      ? t.providers.sttWhisperServer
+      : settings.active_stt_engine === 'whisper_cli'
+        ? t.providers.sttWhisperCli
+        : t.providers.sttGeminiLive;
 
   const privacyBadge =
     settings.processing_mode === 'offline'
@@ -94,7 +103,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {activeProvider ? activeProvider.config.name : settings.live_model}
           </div>
           <div className="text-xs echo-text-muted mt-1 truncate">
-            {activeProvider ? activeProvider.config.default_model : settings.text_model}
+            {settings.processing_mode === 'hybrid'
+              ? `${sttLabel} (${settings.local_stt.model_id}) → ${activeProvider ? activeProvider.config.default_model : settings.text_model}`
+              : activeProvider
+                ? activeProvider.config.default_model
+                : settings.text_model}
           </div>
         </button>
 

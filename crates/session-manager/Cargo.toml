@@ -7,9 +7,16 @@ license.workspace = true
 [dependencies]
 echo-core.workspace = true
 gemini-client.workspace = true
+local-stt.workspace = true
+ai-providers.workspace = true
+audio-engine.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 rand.workspace = true
 time.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+local-stt = { workspace = true, features = ["test-helpers"] }
