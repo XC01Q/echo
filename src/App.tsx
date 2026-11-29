@@ -8,6 +8,7 @@ import {
   History,
   Layers,
   LayoutDashboard,
+  Plug,
   Radio,
   Settings as SettingsIcon,
   Sparkles,
@@ -19,6 +20,8 @@ import type {
   AppSettings,
   LiveEvent,
   ModelInfo,
+  ProviderSummary,
+  ProviderUsageSnapshot,
   SessionRecord,
   SessionState,
   UsageSnapshot,
@@ -31,6 +34,7 @@ import { LiveSessionView, type LiveTurnItem } from './views/LiveSessionView';
 import { HistoryView } from './views/HistoryView';
 import { KnowledgeBaseView } from './views/KnowledgeBaseView';
 import { ModelsView } from './views/ModelsView';
+import { ProvidersView } from './views/ProvidersView';
 import { UsageView } from './views/UsageView';
 import { SettingsView } from './views/SettingsView';
 import { DiagnosticsView } from './views/DiagnosticsView';
@@ -41,6 +45,7 @@ type NavTab =
   | 'history'
   | 'knowledge'
   | 'models'
+  | 'providers'
   | 'usage'
   | 'settings'
   | 'diagnostics';
@@ -53,6 +58,8 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [keyStatus, setKeyStatus] = useState<ApiKeyStatus>({ configured: false, masked: null });
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [providers, setProviders] = useState<ProviderSummary[]>([]);
+  const [providerUsage, setProviderUsage] = useState<ProviderUsageSnapshot[]>([]);
   const [usage, setUsage] = useState<UsageSnapshot>({
     billing_tier: 'free_only',
     sessions_count: 0,
@@ -89,18 +96,22 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshData = async () => {
-    const [s, ks, m, u, sess] = await Promise.all([
+    const [s, ks, m, u, sess, provs, pUsage] = await Promise.all([
       echoApi.getSettings(),
       echoApi.getApiKeyStatus(),
       echoApi.listModels(),
       echoApi.getUsageSnapshot(),
       echoApi.listSessions(),
+      echoApi.listProviders(),
+      echoApi.getProviderUsage(),
     ]);
     setSettings(s);
     setKeyStatus(ks);
     setModels(m);
     setUsage(u);
     setSessions(sess);
+    setProviders(provs);
+    setProviderUsage(pUsage);
     if (!s.onboarding_completed && window.location.hash !== '#overlay') {
       setShowOnboarding(true);
     }
@@ -321,6 +332,7 @@ export const App: React.FC = () => {
     { id: 'history', label: t.nav.history, icon: <History className="w-4 h-4" /> },
     { id: 'knowledge', label: t.nav.knowledge, icon: <BookOpen className="w-4 h-4" /> },
     { id: 'models', label: t.nav.models, icon: <Cpu className="w-4 h-4" /> },
+    { id: 'providers', label: t.nav.providers, icon: <Plug className="w-4 h-4" /> },
     { id: 'usage', label: t.nav.usage, icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'settings', label: t.nav.settings, icon: <SettingsIcon className="w-4 h-4" /> },
     { id: 'diagnostics', label: t.nav.diagnostics, icon: <Activity className="w-4 h-4" /> },
@@ -397,6 +409,7 @@ export const App: React.FC = () => {
             keyStatus={keyStatus}
             usage={usage}
             sessions={sessions}
+            providers={providers}
             t={t}
             onStartListening={handleStartLive}
             onNavigate={(tab) => setActiveTab(tab)}
@@ -405,6 +418,7 @@ export const App: React.FC = () => {
         {activeTab === 'live' && (
           <LiveSessionView
             settings={settings}
+            providers={providers}
             sessionState={sessionState}
             levelRef={levelRef}
             inputTranscript={inputTranscript}
@@ -444,15 +458,27 @@ export const App: React.FC = () => {
             onUpdateSettings={handleUpdateSettings}
           />
         )}
+        {activeTab === 'providers' && (
+          <ProvidersView
+            settings={settings}
+            providers={providers}
+            t={t}
+            onUpdateSettings={handleUpdateSettings}
+            onProvidersChanged={setProviders}
+          />
+        )}
         {activeTab === 'usage' && (
           <UsageView
             settings={settings}
             usage={usage}
+            providerUsage={providerUsage}
             t={t}
             onUpdateSettings={handleUpdateSettings}
             onResetUsage={async () => {
               const next = await echoApi.resetDailyUsage();
               setUsage(next);
+              const nextProv = await echoApi.getProviderUsage();
+              setProviderUsage(nextProv);
             }}
           />
         )}
@@ -460,6 +486,7 @@ export const App: React.FC = () => {
           <SettingsView
             settings={settings}
             keyStatus={keyStatus}
+            providers={providers}
             t={t}
             onUpdateSettings={handleUpdateSettings}
             onKeyStatusChange={setKeyStatus}

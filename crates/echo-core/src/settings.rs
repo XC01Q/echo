@@ -1,8 +1,19 @@
 use crate::audio::AudioMode;
 use crate::models::{DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL};
+use crate::provider::{DEFAULT_GEMINI_PROVIDER_ID, ProcessingMode};
 use crate::quota::{BillingTier, UsageLimits};
 use crate::session::{AnswerProfile, AppMode, LanguagePreference};
 use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_STT_ENGINE: &str = "gemini_live";
+
+fn default_active_llm_provider_id() -> Option<String> {
+    Some(DEFAULT_GEMINI_PROVIDER_ID.to_string())
+}
+
+fn default_active_stt_engine() -> String {
+    DEFAULT_STT_ENGINE.to_string()
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -137,6 +148,18 @@ pub struct AppSettings {
     pub usage_limits: UsageLimits,
     /// Mute Gemini 24kHz audio output by default per spec.
     pub mute_model_audio_output: bool,
+    /// High-level processing topology (`cloud`, `hybrid`, `offline`).
+    #[serde(default)]
+    pub processing_mode: ProcessingMode,
+    /// Active LLM provider ID (defaults to built-in `"default-gemini"`).
+    #[serde(default = "default_active_llm_provider_id")]
+    pub active_llm_provider_id: Option<String>,
+    /// Optional dedicated vision provider ID (falls back to active LLM provider when `None`).
+    #[serde(default)]
+    pub active_vision_provider_id: Option<String>,
+    /// Active speech-to-text engine identifier (defaults to `"gemini_live"`).
+    #[serde(default = "default_active_stt_engine")]
+    pub active_stt_engine: String,
 }
 
 impl Default for AppSettings {
@@ -164,6 +187,92 @@ impl Default for AppSettings {
             privacy: PrivacySettings::default(),
             usage_limits: UsageLimits::default(),
             mute_model_audio_output: true,
+            processing_mode: ProcessingMode::Cloud,
+            active_llm_provider_id: default_active_llm_provider_id(),
+            active_vision_provider_id: None,
+            active_stt_engine: default_active_stt_engine(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_verbatim_v011_app_settings_json_with_defaults() {
+        // Verbatim v0.1.1 AppSettings fixture without the 4 v0.2.0 provider fields.
+        let v011_json = r#"{
+            "onboarding_completed": true,
+            "billing_tier": "free_only",
+            "live_model": "gemini-3.8-live",
+            "text_model": "gemini-3.8-flash",
+            "app_mode": "auto_answer",
+            "answer_profile": "short",
+            "response_language": { "kind": "auto" },
+            "ui_language": "en",
+            "theme": "dark",
+            "reduced_power_mode": false,
+            "custom_instructions": null,
+            "domain_topic": "Rust",
+            "active_workspace_id": "ws-1",
+            "audio_mode": { "kind": "system_audio" },
+            "system_device_id": "dev-sys",
+            "mic_device_id": null,
+            "overlay": {
+                "always_on_top": true,
+                "opacity": 0.94,
+                "font_size_px": 14,
+                "x": 100,
+                "y": 120,
+                "width": 420,
+                "height": 300,
+                "collapsed": false
+            },
+            "shortcuts": {
+                "toggle_listening": "CommandOrControl+Shift+L",
+                "pause_resume": "CommandOrControl+Shift+P",
+                "answer_now": "CommandOrControl+Shift+Enter",
+                "toggle_overlay": "CommandOrControl+Shift+O",
+                "capture_screenshot": "CommandOrControl+Shift+S",
+                "clear_context": "CommandOrControl+Shift+X"
+            },
+            "screen_capture": {
+                "enabled": false,
+                "interval_secs": 5,
+                "jpeg_quality": 75,
+                "max_dimension_px": 1280,
+                "change_threshold": 0.04
+            },
+            "privacy": {
+                "save_raw_audio": false,
+                "save_transcripts": true,
+                "acknowledged_cloud_processing": true
+            },
+            "usage_limits": {
+                "max_session_minutes": 60,
+                "max_daily_requests": 500,
+                "max_estimated_usd": 1.0,
+                "stop_on_limit": true
+            },
+            "mute_model_audio_output": true
+        }"#;
+
+        let parsed: AppSettings = serde_json::from_str(v011_json)
+            .expect("v0.1.1 AppSettings JSON must deserialize cleanly");
+        assert!(parsed.onboarding_completed);
+        assert_eq!(parsed.billing_tier, BillingTier::FreeOnly);
+        assert_eq!(parsed.live_model, "gemini-3.8-live");
+        assert_eq!(parsed.text_model, "gemini-3.8-flash");
+        assert_eq!(parsed.domain_topic.as_deref(), Some("Rust"));
+        assert_eq!(parsed.active_workspace_id.as_deref(), Some("ws-1"));
+        // Verify new v0.2.0 fields get exact documented defaults:
+        assert_eq!(parsed.processing_mode, ProcessingMode::Cloud);
+        assert_eq!(
+            parsed.active_llm_provider_id.as_deref(),
+            Some("default-gemini")
+        );
+        assert_eq!(parsed.active_vision_provider_id, None);
+        assert_eq!(parsed.active_stt_engine, "gemini_live");
     }
 }

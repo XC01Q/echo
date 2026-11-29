@@ -4,12 +4,12 @@
   <h1>Echo AI</h1>
   <p><strong>Real-Time Multimodal AI Desktop Assistant</strong></p>
   <p>
-    An open-source, cross-platform, real-time multimodal AI desktop assistant with live audio understanding, contextual answers, transcription, screen analysis, and bring-your-own-key AI integration.
+    Echo AI — an open-source real-time desktop AI assistant with cloud, hybrid, and offline intelligence. Bring your own AI. Choose your own privacy level. No mandatory subscriptions.
   </p>
 
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Version-v0.1.1-indigo.svg" alt="Version v0.1.1" />
+    <img src="https://img.shields.io/badge/Target-v0.2.0-indigo.svg" alt="Target v0.2.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4.svg" alt="Windows 11 x64" />
     <img src="https://img.shields.io/badge/Built%20with-Tauri%202%20%2B%20Rust-FFC131.svg" alt="Tauri 2 + Rust" />
     <a href="https://github.com/XC01Q/echo/actions/workflows/ci.yml"><img src="https://github.com/XC01Q/echo/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
@@ -18,18 +18,13 @@
 
 ---
 
-> **Pricing & API Notice:** The application is free and open source. AI provider usage is subject to the provider's pricing and rate limits. Gemini Free Tier may be used where available.
+> **Pricing & API Notice:** Echo AI is free and open-source software with no mandatory subscriptions. Third-party AI provider APIs are **not** all free—each provider's usage is subject to its own pricing, quotas, and rate limits. Echo AI enforces local billing guardrails (`FreeOnly` by default) and `429` hard stops, but cannot remotely guarantee zero charges on billed accounts.
 
 ---
 
 ## Overview
 
-Echo AI is a lightweight, native desktop assistant built with **Tauri 2**, **Rust**, and **React 19**. Unlike traditional web chat interfaces where you must manually copy, paste, or type context into a prompt box, Echo AI passively listens to selected audio streams (system audio, microphone, or a combined mix) and optionally analyzes screen context—streaming directly to the **Google Gemini Live API** using your own Google AI Studio API key.
-
-### Why Gemini Live API?
-- **Bidirectional Low-Latency Streaming:** Streams 16 kHz mono PCM16 audio over WebSockets (`BidiGenerateContent`) and receives real-time `outputAudioTranscription` text deltas as the model responds.
-- **No Heavy Local ML Runtime:** Zero bundled LLMs, Whisper models, Ollama, PyTorch, or CUDA dependencies.
-- **Bring-Your-Own-Key (BYOK):** Connects directly from your desktop to Google's official endpoints (`generativelanguage.googleapis.com`) using an API key stored in your operating system's native keyring.
+Echo AI is a lightweight, native desktop assistant built with **Tauri 2**, **Rust**, and **React 19**. Unlike traditional web chat interfaces where you must manually copy, paste, or type context into a prompt box, Echo AI passively listens to selected audio streams (system audio, microphone, or a combined mix) and optionally analyzes screen context—routing through a unified **Universal AI Provider Engine (`crates/ai-providers`)** using your own API keys stored in your OS keyring.
 
 ### Permitted & Intended Scenarios
 Echo AI is designed for transparent, ethical, and productive workflows:
@@ -44,39 +39,40 @@ Echo AI is designed for transparent, ethical, and productive workflows:
 
 ---
 
-## Features
+## Feature Status: Stable, Experimental & Planned
 
-### Verified & Implemented (`v0.1.1`)
-- **Real-Time Audio Engine (`audio-engine` + `audio-windows`):**
-  - Captures system audio (WASAPI loopback), microphone input, or a soft-clipped combined mix.
-  - Dynamically converts and resamples (`f32`/`i24`/`i16`, Hann-windowed sinc resampling) to **16 kHz mono PCM16** with a bounded drop-oldest queue and `25 Hz` throttled RMS/peak metering.
-  - Detects Bluetooth HFP profile switches and legacy USB audio sample-rate quirks.
-- **8 Operating Modes & 7 Answer Profiles:**
-  - Modes: `Auto Answer`, `Manual Answer` (`Answer Now`), `Live Transcription`, `Meeting Assistant`, `Study Assistant`, `Translation`, `Screen Assistant`, and `Text Assistant`.
-  - Profiles: `Quick`, `Short`, `Detailed`, `Technical`, `Student`, `Professional`, and `Custom`.
-- **Gemini Live API & REST Integration (`gemini-client` + `session-manager`):**
-  - 11-state session FSM with `goAway` preemptive reconnection, `sessionResumption` handles, and sliding-window `contextWindowCompression`.
-  - Automatic `x-goog-api-key` header authentication (never passed in URL query strings).
+### Stable (`v0.2.0` — Universal AI Provider Engine)
+- **Multi-Provider Cloud Intelligence (`ai-providers` + `echo-core`):**
+  - **Google Gemini Live & REST:** Backward-compatible `v1beta` WebSocket (`BidiGenerateContent`) for native real-time audio streaming, plus REST `streamGenerateContent` SSE and Files API.
+  - **Additional Cloud Providers:** **OpenAI**, **Anthropic Claude**, **OpenRouter**, **Groq**, **DeepSeek**, and **Generic OpenAI-Compatible** HTTPS/loopback endpoints (text, SSE streaming, model discovery, and vision where supported).
+  - See [`docs/AI_PROVIDERS.md`](./docs/AI_PROVIDERS.md) for the complete provider protocol and capability matrix.
 - **Billing Safety (`quota-manager`):**
-  - Defaults to **Free Only** mode, enforcing a Free Tier model allowlist, blocking paid-only models (`gemini-2.5-flash-native-audio-preview-12-2025`), and hard-stopping on `429 RESOURCE_EXHAUSTED` with zero key rotation.
-- **Knowledge Base (`knowledge-base`):**
-  - Topic workspaces backed by local SQLite (`echo_kb.db`) with local text extraction for TXT, Markdown, source code, DOCX, and basic PDF streams, plus Gemini Files API 48-hour TTL tracking and deletion.
-- **Screen Capture (`screen-capture`):**
-  - Disabled by default (`screen_capture.enabled = false`); supports monitor, window, or region capture via `xcap` with `<= 1280px` downscaling, JPEG compression, and `32x32` luma-diff deduplication.
-- **Security & Privacy (`secure-storage`, `diagnostics`):**
-  - OS keyring API key storage (Windows Credential Manager / Linux Secret Service), `[UNTRUSTED_DATA_BOUNDARY]` prompt framing, XSS-safe Markdown + KaTeX rendering (`rehype-sanitize` before `rehype-katex`), and secret-redacting diagnostic exports.
-- **Desktop UI & Floating Overlay:**
-  - Graphite dark theme (default) + Light theme, English / Ukrainian / Russian localization, 10-step Onboarding, system tray, global shortcuts, and an Always-on-Top `#overlay` window.
+  - Classifies providers and models into `LocalFree`, `VerifiedFreeTier`, `PotentiallyPaid`, and `UnknownPricing`.
+  - Defaults to **`FreeOnly`** mode: permits verified free-tier models (e.g., Gemini Free Tier allowlist, OpenRouter `:free` models) and blocks potentially paid or unverified providers unless explicitly switched to `CreditsPaid` with consent. Hard-stops on `429` rate limits with zero key rotation.
+- **Real-Time Audio Engine (`audio-engine` + `audio-windows`):**
+  - Captures system audio (WASAPI loopback), microphone input, or a soft-clipped combined mix (`CombinedMixer`), resampling to **16 kHz mono PCM16** via Hann-windowed sinc resampling with a bounded drop-oldest queue and `25 Hz` throttled metering.
+- **Multi-Provider OS Keyring & Versioned Persistence (`secure-storage`, `src-tauri`):**
+  - Stores per-provider secrets in Windows Credential Manager or Linux Secret Service (`org.freedesktop.secrets`), never in SQLite or JSON.
+  - Transactional `schema_migrations` in `echo.db` (`v1_baseline` and `v2_multi_provider`) preserving existing `v0.1.x` user data.
+- **Capability-Aware Desktop UI & Floating Overlay (`src/`):**
+  - React 19 UI with `ProvidersView`, capability badges (`Native Audio`, `Vision`, `Streaming`), English / Ukrainian / Russian localization, 8 operating modes, 7 answer profiles, Knowledge Base (`echo_kb.db`), optional `xcap` screen capture, and Always-on-Top `#overlay` window.
+- **Windows Packaging:** Compiled and packaged as a Windows 11 x64 NSIS installer.
 
-### Experimental / Pending Runtime Verification
-- **Windows 11 Per-Process Audio Loopback:** Implemented via `ActivateAudioInterfaceAsync` (requires Windows 10 Build 20348+ / Windows 11); falls back to full render-endpoint WASAPI loopback on older builds or unsupported targets.
-- **Linux / Arch Linux (`audio-linux` & Wayland):** Cross-platform PipeWire/PulseAudio backend, `PKGBUILD`, and CI AppImage build are implemented, but full interactive runtime verification on Arch Linux / GNOME Wayland is pending.
+### Experimental
+- **Linux (`audio-linux`, Wayland, AppImage & Arch `PKGBUILD`):**
+  - PipeWire/PulseAudio audio capture (`audio-linux`), XDG Desktop Portal ScreenCast integration, `ubuntu-24.04` baseline AppImage CI build, and `packaging/linux/PKGBUILD` are implemented.
+  - **Not yet verified on a real Linux host:** Full interactive Wayland/PipeWire runtime testing on Arch Linux GNOME Wayland has not been completed in CI. See [`docs/LINUX_RUNTIME_TEST_PLAN.md`](./docs/LINUX_RUNTIME_TEST_PLAN.md) for the manual verification plan.
+- **Windows 11 Per-Process Audio Loopback:** Implemented via `ActivateAudioInterfaceAsync` (requires Windows 10 Build 20348+ / Windows 11); falls back to full render-endpoint WASAPI loopback on older builds.
+
+### Planned
+- **`v0.3.0` — Hybrid Mode:** Local speech-to-text (**Whisper.cpp**) + **Silero / Rust VAD** pre-transcription so raw audio can stay on-device while compact text is routed to cloud reasoning providers.
+- **`v0.4.0` — Fully Offline Mode:** Local LLM inference via **Ollama**, **LM Studio**, and **llama.cpp** (including **AMD Radeon 780M Vulkan** acceleration) with a built-in **Model Manager** and zero external network traffic.
 
 ---
 
 ## Screenshots
 
-All screenshots below were captured from the live Echo AI frontend (dark graphite theme, zero API keys or PII).
+All screenshots below were captured from the Echo AI frontend (dark graphite theme, zero API keys or PII).
 
 <table>
   <tr>
@@ -113,43 +109,31 @@ All screenshots below were captured from the live Echo AI frontend (dark graphit
 
 ---
 
-## Download
+## Download & Checksums
 
-Pre-built binaries for `v0.1.1` are published on **GitHub Releases** (`https://github.com/XC01Q/echo/releases/tag/v0.1.1`):
-
-- **Windows 11 x64 Installer:** `EchoAI-v0.1.1-Windows-x64-Setup.exe`
+Pre-built release binaries are published on **GitHub Releases** (`https://github.com/XC01Q/echo/releases`):
+- **Windows 11 x64 Installer:** `EchoAI-v<version>-Windows-x64-Setup.exe`
+- **Linux x86_64 AppImage (Experimental):** `EchoAI-v<version>-Linux-x86_64.AppImage`
 - **Checksums:** `SHA256SUMS.txt`
-- **Linux x86_64 AppImage (Experimental):** `EchoAI-v0.1.1-Linux-x86_64.AppImage`
 
-### Verify Checksums (Windows PowerShell)
 ```powershell
-Get-FileHash .\EchoAI-v0.1.1-Windows-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\EchoAI-v*-Windows-x64-Setup.exe -Algorithm SHA256
 ```
-Compare the output hash against the corresponding line in `SHA256SUMS.txt` downloaded from the same release.
 
 > [!WARNING]
-> **Windows SmartScreen Notice:** The `v0.1.1` Windows installer is currently **unsigned** (no Authenticode code-signing certificate). Windows Defender SmartScreen may display an *"Windows protected your PC / Unknown publisher"* warning. Always verify the SHA-256 hash against `SHA256SUMS.txt` before choosing **More info → Run anyway**.
+> **Windows SmartScreen Notice:** Windows installers are currently **unsigned** (no Authenticode code-signing certificate). Always verify the SHA-256 hash against `SHA256SUMS.txt` before choosing **More info → Run anyway**.
 
 ---
 
 ## Quick Start
 
-1. **Install & Launch Echo AI** using `EchoAI-v0.1.1-Windows-x64-Setup.exe` (or build from source).
-2. **Generate a Gemini API Key** at [Google AI Studio](https://aistudio.google.com/apikey) inside a dedicated project **with no Google Cloud Billing linked**.
-3. **Complete Onboarding:** Paste your API key into the onboarding wizard (stored directly in your OS keyring, never in SQLite or JSON).
-4. **Verify Quota Guardrails:** Keep **Free Only** mode enabled in Settings to block paid-only models and enforce hard stops on `429` rate limits.
-5. **Select Audio Source:** Open **Audio Capture** to choose System Audio, Microphone, or Combined, and test your signal level.
-6. **Pick Mode & Profile:** Choose an operating mode (e.g., `Auto Answer`, `Live Transcription`, `Meeting Assistant`) and answer profile (`Short`, `Detailed`, `Technical`).
-7. **Start Listening:** Click **Start Listening** (or toggle the `#overlay` window) to stream live audio and view real-time responses.
-
----
-
-## Free Tier & Billing Safety
-
-- **No Mandatory Subscription:** Echo AI has no paid tier, license server, or subscription fee.
-- **Provider Quotas Apply:** Google Gemini API usage is governed by Google's pricing and rate limits. Note that consumer subscriptions such as **Google AI Pro** do **not** grant unlimited Google AI Studio / Gemini API quota.
-- **Dedicated Unbilled Project Recommended:** Create a fresh project in Google AI Studio with **no Cloud Billing account linked** to ensure zero charges.
-- **No Remote Billing Guarantee:** Google's API does not provide a client endpoint to verify whether billing is attached to an arbitrary key. Echo AI enforces local model allowlists and stops on `429`, but **cannot remotely guarantee zero charges** if you supply a key from a billed project.
+1. **Install & Launch Echo AI** using the Windows NSIS installer (or build from source).
+2. **Choose an AI Provider:**
+   - For **Google Gemini** (including Live Audio), generate an API key at [Google AI Studio](https://aistudio.google.com/apikey) inside a dedicated project with no Cloud Billing linked if you intend to stay on the Free Tier.
+   - Or configure **OpenAI**, **Anthropic Claude**, **OpenRouter**, **Groq**, **DeepSeek**, or an **OpenAI-Compatible** endpoint in **Providers**.
+3. **Store Credentials Securely:** Save each provider's API key into your OS keyring via Onboarding or **Providers** (never stored in SQLite or JSON).
+4. **Verify Quota Guardrails:** Keep **Free Only** mode enabled in Settings to block potentially paid providers/models and enforce hard stops on `429` rate limits.
+5. **Select Audio Source & Mode:** Choose System Audio, Microphone, or Combined in **Audio Capture**, pick an operating mode and answer profile, and click **Start Listening**.
 
 ---
 
@@ -157,9 +141,9 @@ Compare the output hash against the corresponding line in `SHA256SUMS.txt` downl
 
 | Platform | Status | Notes |
 | :--- | :--- | :--- |
-| **Windows 11 x64** | **Supported** | Compiled, packaged (NSIS), and tested with real WASAPI capture + live Gemini API. |
-| **Linux / Arch Linux (x86_64)** | **Experimental** | Cross-platform codebase, `packaging/linux/PKGBUILD`, and CI AppImage build; full Wayland/PipeWire runtime testing is still pending. |
-| **macOS** | **Not Supported (`v0.1.1`)** | Planned for future research in [`ROADMAP.md`](./ROADMAP.md). |
+| **Windows 11 x64** | **Supported** | Compiled, packaged (NSIS), and verified on Windows 11 with WASAPI capture. |
+| **Linux / Arch Linux (x86_64)** | **Experimental** | `audio-linux` (PipeWire), XDG Portal support, `packaging/linux/PKGBUILD`, and `ubuntu-24.04` baseline AppImage CI build; real-host runtime verification pending ([`docs/LINUX_RUNTIME_TEST_PLAN.md`](./docs/LINUX_RUNTIME_TEST_PLAN.md)). |
+| **macOS** | **Not Supported** | Planned for future exploration in [`ROADMAP.md`](./ROADMAP.md). |
 
 ---
 
@@ -170,15 +154,15 @@ flowchart LR
     A["System Audio / Microphone"] --> B["audio-windows / audio-linux"]
     B --> C["audio-engine (16 kHz PCM16)"]
     C --> D["session-manager (11-State FSM)"]
-    D --> E["gemini-client (WebSocket + REST)"]
-    E --> F["Google Gemini Live API"]
+    D --> E["gemini-client (Live WS) / ai-providers (REST & SSE)"]
+    E --> F["Configured Cloud / Compatible Provider"]
     F --> E
     E --> D
     D --> G["Tauri IPC (Channel&lt;LiveEvent&gt;)"]
-    G --> H["React UI &amp; #overlay"]
+    G --> H["React 19 UI &amp; #overlay"]
 ```
 
-For a deep technical breakdown of all 13 workspace crates, audio resampling, WebSocket resumption, IPC channels, and security boundaries, see [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+For a detailed technical breakdown of all workspace crates, provider traits, SSRF validation, transactional SQLite migrations, and security boundaries, see [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ---
 
@@ -214,18 +198,21 @@ NO_STRIP=true npx tauri build --bundles appimage
 
 ## Documentation & Community
 
+- **AI Providers Guide:** [`docs/AI_PROVIDERS.md`](./docs/AI_PROVIDERS.md)
+- **Linux Runtime Test Plan:** [`docs/LINUX_RUNTIME_TEST_PLAN.md`](./docs/LINUX_RUNTIME_TEST_PLAN.md)
 - **Architecture:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Development Setup:** [`DEVELOPMENT.md`](./DEVELOPMENT.md)
 - **Known Limitations:** [`docs/KNOWN_LIMITATIONS.md`](./docs/KNOWN_LIMITATIONS.md)
-- **Privacy Notice:** [`PRIVACY.md`](./PRIVACY.md) — Echo AI stores API keys in the OS keyring, disables screen capture by default, and never persists raw audio by default.
+- **Privacy Notice:** [`PRIVACY.md`](./PRIVACY.md)
 - **Security Policy:** [`SECURITY.md`](./SECURITY.md)
 - **Security Advisories:** [`docs/SECURITY_ADVISORIES.md`](./docs/SECURITY_ADVISORIES.md)
-- **Roadmap:** [`ROADMAP.md`](./ROADMAP.md) — Planned future milestones (`v0.2.0`–`v0.5.0+`).
+- **Roadmap:** [`ROADMAP.md`](./ROADMAP.md)
+- **Changelog:** [`CHANGELOG.md`](./CHANGELOG.md)
 - **Contributing:** [`CONTRIBUTING.md`](./CONTRIBUTING.md) & [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md)
-- **License & Notices:** Licensed under the **MIT License** ([`LICENSE`](./LICENSE)). See [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) and [`docs/LICENSE_AUDIT.md`](./docs/LICENSE_AUDIT.md) for complete third-party attributions.
+- **License & Notices:** Licensed under the **MIT License** ([`LICENSE`](./LICENSE)). See [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) and [`docs/LICENSE_AUDIT.md`](./docs/LICENSE_AUDIT.md).
 
 ---
 
 ## Disclaimer
 
-Echo AI is an independent open-source project and is **not** an official Google product, is **not** affiliated with or endorsed by Google LLC or Amazon (Amazon Echo), and does **not** include, bundle, or redistribute Gemini model weights or proprietary Google SDKs. "Google", "Gemini", "Gemini Live API", and "Google AI Studio" are trademarks of Google LLC.
+Echo AI is an independent open-source project and is **not** an official Google, OpenAI, or Anthropic product, is **not** affiliated with or endorsed by Google LLC, OpenAI, Anthropic, or Amazon (Amazon Echo), and does **not** include, bundle, or redistribute proprietary model weights or vendor SDKs. All third-party product names and trademarks belong to their respective owners.

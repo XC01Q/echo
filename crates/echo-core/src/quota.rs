@@ -66,6 +66,36 @@ impl Default for UsageSnapshot {
     }
 }
 
+/// Per-provider real-time usage and local estimate snapshot.
+/// Note: Local estimates are ALWAYS marked `is_local_estimate = true` and are NEVER
+/// represented as authoritative provider billing or quota balances.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProviderUsageSnapshot {
+    pub provider_id: String,
+    pub requests_count: u64,
+    pub prompt_tokens: u64,
+    pub response_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated_cost_usd: f64,
+    pub is_local_estimate: bool,
+    pub halted_429: bool,
+}
+
+impl ProviderUsageSnapshot {
+    pub fn new(provider_id: impl Into<String>) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            requests_count: 0,
+            prompt_tokens: 0,
+            response_tokens: 0,
+            total_tokens: 0,
+            estimated_cost_usd: 0.0,
+            is_local_estimate: true,
+            halted_429: false,
+        }
+    }
+}
+
 /// Quota evaluation outcome prior to executing an API operation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

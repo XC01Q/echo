@@ -23,6 +23,7 @@ pub struct ActiveSessionRuntime {
     pub handle: SessionHandle,
     pub paused: Arc<AtomicBool>,
     pub started_at: std::time::Instant,
+    pub provider_id: String,
     pub model_id: String,
     pub event_forwarder: tokio::task::JoinHandle<()>,
 }

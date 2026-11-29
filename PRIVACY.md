@@ -1,6 +1,6 @@
 # Echo AI — Privacy Notice & Data Handling
 
-This document explains what data Echo AI captures, what is stored locally, what is transmitted to Google's Gemini API, and your responsibilities when using the application.
+This document explains what data Echo AI captures, what is stored locally, what is transmitted to third-party AI providers, and your responsibilities when using the application.
 
 ---
 
@@ -11,36 +11,38 @@ This document explains what data Echo AI captures, what is stored locally, what 
 
 ---
 
-## 2. What Is Transmitted to Google
+## 2. What Is Transmitted to Configured AI Providers
 
-When listening, analyzing screen context, or sending a query, Echo AI connects directly from your machine to Google's official endpoints (`generativelanguage.googleapis.com`) and transmits:
-- Selected audio streams (16 kHz mono PCM16) during active Live sessions
-- Optional JPEG screen frames (only when screen capture is enabled or triggered)
-- Typed text prompts and active Knowledge Base workspace context (or files explicitly uploaded to the Gemini Files API, which carry a 48-hour TTL)
-
-Echo AI has no intermediary backend server—your data goes directly from your desktop to Google using your own API key.
+Echo AI has **no intermediary backend server**—your desktop connects directly to the AI provider endpoints you configure (via `HTTPS`, or `http://localhost` / `127.0.0.1` / `[::1]` strictly for local loopback servers) using your own API keys:
+- **Google Gemini Live (`BidiGenerateContent`):** Streams 16 kHz mono PCM16 audio, optional JPEG screen frames, prompts, and Knowledge Base context to `generativelanguage.googleapis.com` (and optional Gemini Files API uploads with a 48-hour TTL).
+- **Cloud REST/SSE Providers (Gemini REST, OpenAI, Anthropic Claude, OpenRouter, Groq, DeepSeek, OpenAI-Compatible):** Transmit text prompts, conversation history, active Knowledge Base workspace context, and optional JPEG screen frames (when vision is enabled and triggered).
+- **Local Loopback Endpoints (Planned `v0.3.0`–`v0.4.0`):** When local STT or local LLM modes are enabled in future releases, data remains on your machine with zero external network traffic.
 
 ---
 
-## 3. API Key Storage & Local Databases
+## 3. Multi-Provider API Key Storage & Local Databases
 
-- **OS Keyring Storage:** Your Google AI Studio API key is stored exclusively in your operating system's native secret store via `KeyringSecretStore` (Windows Credential Manager on Windows, `org.freedesktop.secrets` Secret Service on Linux). It is never written to SQLite, JSON settings, or `localStorage`.
-- **Local SQLite Databases:** Conversation transcripts, session metadata, and Knowledge Base workspaces are stored locally in `echo.db` and `echo_kb.db` inside your OS app data directory (`%APPDATA%\ai.echo.assistant` on Windows; `$XDG_DATA_HOME/ai.echo.assistant` on Linux).
-- **History Deletion:** You can delete individual conversation sessions, clear history, or delete Knowledge Base workspaces and remote Gemini Files API uploads at any time from the UI.
-
----
-
-## 4. Google Gemini API Terms: Free Tier vs. Paid Tier
-
-Per Google's Gemini API Additional Terms of Service (`docs/PRIVACY_RESEARCH.md`):
-
-- **Free Tier (Unpaid Services / no Cloud Billing linked):** Google may use submitted inputs (audio, screen frames, files, prompts) and model outputs to improve Google products and train models, and disconnected samples may be reviewed by human reviewers. **Do not stream confidential, personal (PII), regulated, or proprietary data on the Free Tier.**
-- **Paid Tier (Paid Services / Cloud Billing linked):** Google states that prompts and outputs submitted under Paid Services are not used to improve Google products or train models.
-- **EEA, UK & Switzerland Notice:** Google's Gemini API Additional Terms state that Paid Services must be used when making API clients available to users in the **European Economic Area (EEA), Switzerland, or the United Kingdom**. Users in those regions must configure a Paid Services project or verify current regional eligibility under Google's terms.
+- **Multi-Key OS Keyring Storage:** Each configured provider's API key is stored exclusively in your operating system's native secret store via `KeyringSecretStore` (Windows Credential Manager on Windows, `org.freedesktop.secrets` D-Bus Secret Service on Linux) under validated per-provider entry IDs (`[a-zA-Z0-9_-]`, max 64 chars). API keys are never written to SQLite, JSON settings, `localStorage`, or diagnostic exports.
+- **Local SQLite Databases:** Provider configurations (excluding secrets), conversation transcripts, session metadata, and Knowledge Base workspaces are stored locally in `echo.db` and `echo_kb.db` inside your OS app data directory (`%APPDATA%\ai.echo.assistant` on Windows; `$XDG_DATA_HOME/ai.echo.assistant` on Linux).
+- **History Deletion:** You can delete individual conversation sessions, clear history, remove provider configurations and their keyring secrets, or delete Knowledge Base workspaces and remote Gemini Files API uploads at any time from the UI.
 
 ---
 
-## 5. Privacy Limitations & Participant Consent
+## 4. Multi-Provider Billing Tiers & Terms of Service
 
-- **No Remote Billing Verification:** Echo AI cannot remotely query Google to verify whether a supplied API key is linked to a billed or unbilled project.
-- **Legal Consent Responsibility:** Recording, capturing, or transcribing meetings, calls, or conversations may be subject to two-party or all-party consent laws in your jurisdiction. **You are solely responsible for informing participants and obtaining required consent before capturing or transcribing any conversation.**
+Third-party AI providers have different pricing, rate limits, and data-retention policies:
+
+- **Billing Tiers in Echo AI (`PricingTier`):**
+  - `LocalFree`: Local inference on your own hardware (zero provider billing).
+  - `VerifiedFreeTier`: Verified free cloud tier (e.g., Google Gemini Free Tier allowlist or OpenRouter `:free` models).
+  - `PotentiallyPaid`: Cloud providers or models that may incur charges (e.g., OpenAI, Anthropic, Groq, DeepSeek, or paid Gemini/OpenRouter models).
+  - `UnknownPricing`: Custom or unverified endpoints; treated conservatively as potentially billable.
+- **Free Tier Data Usage Notice:** Free-tier cloud APIs (such as Google Gemini Free Tier without Cloud Billing linked) may allow the provider to use submitted inputs and outputs for product improvement or model training under that vendor's terms. **Do not stream confidential, personal (PII), regulated, or proprietary data on free-tier cloud APIs.**
+- **Paid Tier & Regional Terms (EEA, UK, Switzerland):** Review each vendor's current Terms of Service and regional requirements (for example, Google's Gemini API Additional Terms specify Paid Services for users in the EEA, UK, or Switzerland).
+- **No Remote Billing Verification:** Echo AI enforces local `FreeOnly` allowlists and `429` hard stops, but cannot remotely query any vendor to verify whether a supplied API key is linked to a billed account.
+
+---
+
+## 5. Legal Consent Responsibility
+
+Recording, capturing, or transcribing meetings, calls, or conversations may be subject to two-party or all-party consent laws in your jurisdiction. **You are solely responsible for informing participants and obtaining required consent before capturing or transcribing any conversation.**

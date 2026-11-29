@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 echo-core.workspace = true
 audio-engine.workspace = true
 gemini-client.workspace = true
+ai-providers.workspace = true
 session-manager.workspace = true
 quota-manager.workspace = true
 screen-capture.workspace = true

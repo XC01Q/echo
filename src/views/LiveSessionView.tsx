@@ -1,19 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Camera,
   Check,
   Copy,
   Pause,
   Play,
   RefreshCw,
   Send,
+  Shield,
   Square,
   Trash2,
   Zap,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n';
-import type { AppSettings, SessionState, UsageSnapshot } from '../types/echo';
+import { canProviderUseNativeAudio, canProviderUseVision, echoApi } from '../lib/tauri';
+import type { AppSettings, ProviderSummary, SessionState, UsageSnapshot } from '../types/echo';
 import { AudioMeter, type AudioMeterLevel } from '../components/AudioMeter';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { CapabilityBadges } from './ProvidersView';
 
 export interface LiveTurnItem {
   id: string;
@@ -23,6 +28,7 @@ export interface LiveTurnItem {
 
 interface LiveSessionViewProps {
   settings: AppSettings;
+  providers: ProviderSummary[];
   sessionState: SessionState;
   levelRef: React.MutableRefObject<AudioMeterLevel>;
   inputTranscript: string;
@@ -42,6 +48,7 @@ interface LiveSessionViewProps {
 
 export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
   settings,
+  providers,
   sessionState,
   levelRef,
   inputTranscript,
@@ -61,6 +68,23 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
   const [queryText, setQueryText] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [captureNote, setCaptureNote] = useState<string | null>(null);
+
+  const activeLlmProvider =
+    providers.find((p) => p.config.id === settings.active_llm_provider_id) ??
+    providers.find((p) => p.config.id === 'default-gemini') ??
+    null;
+  const activeVisionProvider =
+    providers.find((p) => p.config.id === settings.active_vision_provider_id) ??
+    activeLlmProvider;
+  const visionSupported = canProviderUseVision(activeVisionProvider);
+  const nativeAudioSupported = canProviderUseNativeAudio(activeLlmProvider);
+  const privacyBadge =
+    settings.processing_mode === 'offline'
+      ? t.providers.privacyOfflineBadge
+      : settings.processing_mode === 'hybrid'
+        ? t.providers.privacyHybridBadge
+        : t.providers.privacyCloudBadge;
 
   const isRunning =
     sessionState !== 'idle' && sessionState !== 'stopped' && sessionState !== 'error';
@@ -153,6 +177,20 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
             {t.live.answerNow}
           </button>
           <button
+            onClick={() =>
+              echoApi
+                .captureScreenNow()
+                .then((res) => setCaptureNote(`${res.width}x${res.height}`))
+                .catch(() => undefined)
+            }
+            disabled={!visionSupported}
+            title={!visionSupported ? t.providers.visionDisabledHint : undefined}
+            className="px-3 py-2 rounded-lg echo-surface-elevated border text-sm flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Camera className="w-4 h-4" />
+            {t.providers.capVision}
+          </button>
+          <button
             onClick={onClearContext}
             className="px-3 py-2 rounded-lg echo-surface-elevated border text-sm flex items-center gap-1.5 echo-text-muted hover:text-[var(--text-primary)]"
           >
@@ -163,13 +201,35 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
       </div>
 
       <div className="echo-surface border rounded-xl p-4 space-y-2">
-        <div className="flex items-center justify-between text-xs echo-text-muted">
-          <span>{settings.live_model}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs echo-text-muted">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-[var(--text-primary)]">
+              {activeLlmProvider ? `${activeLlmProvider.config.name} · ${activeLlmProvider.config.default_model}` : settings.live_model}
+            </span>
+            <span className="px-2 py-0.5 rounded-full echo-surface-elevated border flex items-center gap-1">
+              <Shield className="w-3 h-3 text-emerald-400" />
+              {privacyBadge}
+            </span>
+            {captureNote && <span className="text-indigo-300">({captureNote})</span>}
+          </div>
           <span>
             {t.live.quotaBar}: {usage.requests_count}/{settings.usage_limits.max_daily_requests} req ·{' '}
             {usage.total_tokens} tok
           </span>
         </div>
+        {activeLlmProvider && <CapabilityBadges capabilities={activeLlmProvider.capabilities} t={t} />}
+        {!visionSupported && (
+          <div className="text-xs text-amber-300 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.providers.visionDisabledHint}</span>
+          </div>
+        )}
+        {activeLlmProvider && !nativeAudioSupported && (
+          <div className="text-xs text-amber-300 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.providers.nonNativeAudioHint}</span>
+          </div>
+        )}
         <AudioMeter levelRef={levelRef} reducedPowerMode={settings.reduced_power_mode} height={36} />
       </div>
 
