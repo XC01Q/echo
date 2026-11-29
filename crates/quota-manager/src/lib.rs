@@ -359,6 +359,20 @@ impl QuotaManager {
         Ok(())
     }
 
+    /// Record the start of a new multi-provider / hybrid session without applying
+    /// Gemini-only `FREE_TIER_ALLOWLIST` checks to non-Gemini providers.
+    pub fn record_provider_session_start(
+        &self,
+        provider: &ProviderConfig,
+        model_id: &str,
+    ) -> Result<()> {
+        self.require_provider_request(provider, model_id)?;
+        let mut guard = self.inner.write().expect("quota lock");
+        guard.sessions_count += 1;
+        guard.active_session_started_at = Some(OffsetDateTime::now_utc());
+        Ok(())
+    }
+
     /// Record the end of an active session.
     pub fn record_session_end(&self) {
         let mut guard = self.inner.write().expect("quota lock");
@@ -1375,5 +1389,52 @@ mod tests {
                 "Expected loopback URL {loopback_url} to be allowed for LocalFree"
             );
         }
+    }
+
+    #[test]
+    fn provider_session_start_tracks_counts_and_skips_gemini_allowlist_for_other_providers() {
+        let qm_free = QuotaManager::default();
+        let openrouter = make_provider(
+            "or-free",
+            ProviderKind::OpenRouter,
+            true,
+            PricingTier::VerifiedFreeTier,
+            false,
+        );
+        qm_free
+            .record_provider_session_start(&openrouter, "meta-llama/llama-3.3-70b-instruct:free")
+            .expect("non-Gemini verified free provider must not require Gemini allowlist");
+        assert_eq!(qm_free.snapshot().sessions_count, 1);
+        assert!(
+            qm_free
+                .inner
+                .read()
+                .expect("quota lock")
+                .active_session_started_at
+                .is_some()
+        );
+        qm_free.record_session_end();
+        assert!(
+            qm_free
+                .inner
+                .read()
+                .expect("quota lock")
+                .active_session_started_at
+                .is_none()
+        );
+        assert_eq!(qm_free.snapshot().sessions_count, 1);
+
+        // Gemini in FreeOnly still enforces FREE_TIER_ALLOWLIST.
+        let gemini = make_provider(
+            "default-gemini",
+            ProviderKind::Gemini,
+            true,
+            PricingTier::VerifiedFreeTier,
+            false,
+        );
+        assert!(matches!(
+            qm_free.record_provider_session_start(&gemini, "gemini-2.5-pro"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
     }
 }

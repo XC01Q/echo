@@ -15,4 +15,5 @@ serde_json.workspace = true
 echo-core.workspace = true
 gemini-client.workspace = true
 ai-providers = { workspace = true, features = ["test-helpers"] }
+local-stt = { workspace = true, features = ["test-helpers"] }
 session-manager.workspace = true

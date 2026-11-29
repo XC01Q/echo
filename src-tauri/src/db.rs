@@ -4,10 +4,24 @@ use echo_core::{
     SessionRecord, UsageSnapshot,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+/// Persisted metadata for an installed local model (e.g., Whisper GGML `.bin` STT model).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalModelRecord {
+    pub id: String,
+    pub kind: String,
+    pub filename: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: Option<String>,
+    pub license: String,
+    pub installed_at: i64,
+}
 
 fn provider_kind_to_str(kind: ProviderKind) -> String {
     serde_json::to_string(&kind)
@@ -270,6 +284,41 @@ impl AppDatabase {
             })?;
         }
 
+        if !Self::has_migration(conn, 3)? {
+            let now = OffsetDateTime::now_utc().unix_timestamp();
+            let tx = conn.transaction().map_err(|e| EchoError::Storage {
+                message: format!("Failed to begin v3_hybrid_stt migration transaction: {e}"),
+            })?;
+
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS local_models (
+                     id TEXT PRIMARY KEY,
+                     kind TEXT NOT NULL,
+                     filename TEXT NOT NULL,
+                     path TEXT NOT NULL,
+                     size_bytes INTEGER NOT NULL,
+                     sha256 TEXT,
+                     license TEXT NOT NULL,
+                     installed_at INTEGER NOT NULL
+                 );",
+            )
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to create v3_hybrid_stt tables: {e}"),
+            })?;
+
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![3_i64, "v3_hybrid_stt", now],
+            )
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to record v3_hybrid_stt migration: {e}"),
+            })?;
+
+            tx.commit().map_err(|e| EchoError::Storage {
+                message: format!("Failed to commit v3_hybrid_stt migration: {e}"),
+            })?;
+        }
+
         Ok(())
     }
 
@@ -508,6 +557,85 @@ impl AppDatabase {
             .execute("DELETE FROM provider_usage", [])
             .map_err(|e| EchoError::Storage {
                 message: format!("Failed to clear provider_usage rows: {e}"),
+            })?;
+        Ok(())
+    }
+
+    pub fn list_local_models(&self) -> Result<Vec<LocalModelRecord>> {
+        let guard = self.conn.lock().expect("db lock");
+        let mut stmt = guard
+            .prepare(
+                "SELECT id, kind, filename, path, size_bytes, sha256, license, installed_at
+                 FROM local_models ORDER BY installed_at DESC, id ASC",
+            )
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to prepare local_models query: {e}"),
+            })?;
+        let rows = stmt
+            .query_map([], |r| {
+                let size_i64: i64 = r.get(4)?;
+                Ok(LocalModelRecord {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    filename: r.get(2)?,
+                    path: r.get(3)?,
+                    size_bytes: size_i64.max(0) as u64,
+                    sha256: r.get(5)?,
+                    license: r.get(6)?,
+                    installed_at: r.get(7)?,
+                })
+            })
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to query local_models: {e}"),
+            })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to decode local_models row: {e}"),
+            })
+    }
+
+    pub fn upsert_local_model(&self, model: &LocalModelRecord) -> Result<()> {
+        if model.id.trim().is_empty() {
+            return Err(EchoError::Configuration {
+                message: "Local model ID cannot be empty.".to_string(),
+            });
+        }
+        let guard = self.conn.lock().expect("db lock");
+        guard
+            .execute(
+                "INSERT INTO local_models (id, kind, filename, path, size_bytes, sha256, license, installed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                     kind = excluded.kind,
+                     filename = excluded.filename,
+                     path = excluded.path,
+                     size_bytes = excluded.size_bytes,
+                     sha256 = excluded.sha256,
+                     license = excluded.license,
+                     installed_at = excluded.installed_at",
+                params![
+                    model.id,
+                    model.kind,
+                    model.filename,
+                    model.path,
+                    model.size_bytes as i64,
+                    model.sha256,
+                    model.license,
+                    model.installed_at,
+                ],
+            )
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to upsert local model '{}': {e}", model.id),
+            })?;
+        Ok(())
+    }
+
+    pub fn delete_local_model(&self, model_id: &str) -> Result<()> {
+        let guard = self.conn.lock().expect("db lock");
+        guard
+            .execute("DELETE FROM local_models WHERE id = ?1", params![model_id])
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to delete local model '{model_id}': {e}"),
             })?;
         Ok(())
     }
@@ -997,7 +1125,8 @@ mod tests {
                 migrations,
                 vec![
                     (1, "v1_baseline".to_string()),
-                    (2, "v2_multi_provider".to_string())
+                    (2, "v2_multi_provider".to_string()),
+                    (3, "v3_hybrid_stt".to_string()),
                 ]
             );
 
@@ -1033,7 +1162,372 @@ mod tests {
             let migration_count: i64 = guard
                 .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
                 .expect("count migrations");
-            assert_eq!(migration_count, 2);
+            assert_eq!(migration_count, 3);
+        }
+
+        cleanup_sqlite_files(&db_path);
+    }
+
+    #[test]
+    fn migrates_synthetic_v0_2_0_database_without_data_loss() {
+        let db_path =
+            std::env::temp_dir().join(format!("echo_v0_2_0_migration_test_{}.db", Uuid::new_v4()));
+
+        // 1. Create an exact v0.2.0 SQLite database on disk (v1_baseline + v2_multi_provider,
+        //    ai_providers, provider_usage, sessions.provider_id, NO local_models table).
+        {
+            let raw = Connection::open(&db_path).expect("open raw v0.2.0 sqlite");
+            raw.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA foreign_keys = ON;
+
+                 CREATE TABLE schema_migrations (
+                     version INTEGER PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     applied_at INTEGER NOT NULL
+                 );
+
+                 CREATE TABLE app_settings (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     json TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+
+                 CREATE TABLE sessions (
+                     id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     mode TEXT NOT NULL,
+                     model_id TEXT NOT NULL,
+                     workspace_id TEXT,
+                     started_at INTEGER NOT NULL,
+                     ended_at INTEGER,
+                     duration_secs INTEGER NOT NULL DEFAULT 0,
+                     total_tokens INTEGER NOT NULL DEFAULT 0,
+                     provider_id TEXT
+                 );
+
+                 CREATE TABLE conversation_turns (
+                     id TEXT PRIMARY KEY,
+                     session_id TEXT NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     detected_question TEXT,
+                     created_at INTEGER NOT NULL,
+                     FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                 );
+
+                 CREATE INDEX idx_turns_session ON conversation_turns(session_id, created_at);
+
+                 CREATE TABLE usage_totals (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     json TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+
+                 CREATE TABLE ai_providers (
+                     id TEXT PRIMARY KEY,
+                     kind TEXT NOT NULL,
+                     enabled INTEGER NOT NULL DEFAULT 1,
+                     json TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+
+                 CREATE TABLE provider_usage (
+                     provider_id TEXT PRIMARY KEY,
+                     json TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );",
+            )
+            .expect("create v0.2.0 schema");
+
+            raw.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'v1_baseline', ?1)",
+                params![1_710_000_000_i64],
+            )
+            .expect("insert v1 migration");
+            raw.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (2, 'v2_multi_provider', ?1)",
+                params![1_710_000_001_i64],
+            )
+            .expect("insert v2 migration");
+
+            // Exact v0.2.0 AppSettings JSON without v0.3.0 `vad` / `local_stt` fields.
+            let v020_settings_json = r#"{
+                "onboarding_completed": true,
+                "billing_tier": "credits_paid",
+                "live_model": "gemini-3.8-live",
+                "text_model": "gemini-3.8-flash",
+                "app_mode": "auto_answer",
+                "answer_profile": "technical",
+                "response_language": { "kind": "english" },
+                "ui_language": "uk",
+                "theme": "dark",
+                "reduced_power_mode": false,
+                "custom_instructions": "Prefer Rust idioms",
+                "domain_topic": "Distributed Systems",
+                "active_workspace_id": "ws-v020",
+                "audio_mode": { "kind": "system_audio" },
+                "system_device_id": "sys-dev-2",
+                "mic_device_id": null,
+                "overlay": {
+                    "always_on_top": true,
+                    "opacity": 0.92,
+                    "font_size_px": 15,
+                    "x": 100,
+                    "y": 120,
+                    "width": 440,
+                    "height": 320,
+                    "collapsed": false
+                },
+                "shortcuts": {
+                    "toggle_listening": "CommandOrControl+Shift+L",
+                    "pause_resume": "CommandOrControl+Shift+P",
+                    "answer_now": "CommandOrControl+Shift+Enter",
+                    "toggle_overlay": "CommandOrControl+Shift+O",
+                    "capture_screenshot": "CommandOrControl+Shift+S",
+                    "clear_context": "CommandOrControl+Shift+X"
+                },
+                "screen_capture": {
+                    "enabled": false,
+                    "interval_secs": 5,
+                    "jpeg_quality": 75,
+                    "max_dimension_px": 1280,
+                    "change_threshold": 0.04
+                },
+                "privacy": {
+                    "save_raw_audio": false,
+                    "save_transcripts": true,
+                    "acknowledged_cloud_processing": true
+                },
+                "usage_limits": {
+                    "max_session_minutes": 90,
+                    "max_daily_requests": 1000,
+                    "max_estimated_usd": 5.0,
+                    "stop_on_limit": true
+                },
+                "mute_model_audio_output": true,
+                "processing_mode": "cloud",
+                "active_llm_provider_id": "openai-prod",
+                "active_vision_provider_id": "default-gemini",
+                "active_stt_engine": "gemini_live"
+            }"#;
+
+            raw.execute(
+                "INSERT INTO app_settings (id, json, updated_at) VALUES (1, ?1, ?2)",
+                params![v020_settings_json, 1_710_000_100_i64],
+            )
+            .expect("insert v0.2.0 settings");
+
+            let default_gemini =
+                ProviderConfig::default_gemini("gemini-3.8-live", "gemini-3.8-flash");
+            let openai_prod = ProviderConfig {
+                id: "openai-prod".to_string(),
+                name: "OpenAI Production".to_string(),
+                kind: ProviderKind::OpenAi,
+                enabled: true,
+                base_url: Some("https://api.openai.com/v1".to_string()),
+                default_model: "gpt-4o-mini".to_string(),
+                live_model: None,
+                pricing_tier: PricingTier::PotentiallyPaid,
+                paid_consent_acknowledged: true,
+                timeout_secs: 45,
+                temperature: Some(0.3),
+                max_output_tokens: Some(1500),
+                secret_key_id: "provider_openai-prod".to_string(),
+            };
+
+            for cfg in [&default_gemini, &openai_prod] {
+                let json = serde_json::to_string(cfg).expect("serialize provider");
+                raw.execute(
+                    "INSERT INTO ai_providers (id, kind, enabled, json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![cfg.id, provider_kind_to_str(cfg.kind), i64::from(cfg.enabled), json, 1_710_000_110_i64],
+                )
+                .expect("insert provider");
+            }
+
+            let provider_usage = ProviderUsageSnapshot {
+                provider_id: "openai-prod".to_string(),
+                requests_count: 19,
+                prompt_tokens: 4200,
+                response_tokens: 1800,
+                total_tokens: 6000,
+                estimated_cost_usd: 0.045,
+                is_local_estimate: true,
+                halted_429: false,
+            };
+            let pu_json = serde_json::to_string(&provider_usage).expect("serialize provider usage");
+            raw.execute(
+                "INSERT INTO provider_usage (provider_id, json, updated_at) VALUES (?1, ?2, ?3)",
+                params!["openai-prod", pu_json, 1_710_000_200_i64],
+            )
+            .expect("insert provider usage");
+
+            raw.execute(
+                "INSERT INTO sessions (id, title, mode, model_id, workspace_id, started_at, ended_at, duration_secs, total_tokens, provider_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    "sess-v020-1",
+                    "Architecture Review",
+                    "auto_answer",
+                    "gpt-4o-mini",
+                    Some("ws-v020"),
+                    1_710_000_300_i64,
+                    Some(1_710_000_900_i64),
+                    600_i64,
+                    6000_i64,
+                    Some("openai-prod"),
+                ],
+            )
+            .expect("insert v0.2.0 session");
+
+            raw.execute(
+                "INSERT INTO conversation_turns (id, session_id, role, content, detected_question, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    "turn-v020-1",
+                    "sess-v020-1",
+                    "user",
+                    "How does Raft elect a leader?",
+                    Some("How does Raft elect a leader?"),
+                    1_710_000_310_i64,
+                ],
+            )
+            .expect("insert v0.2.0 turn");
+        }
+
+        // 2. Open with v0.3.0 AppDatabase::open and verify v3_hybrid_stt migration without data loss.
+        {
+            let db = AppDatabase::open(&db_path).expect("migrate synthetic v0.2.0 db");
+
+            let settings = db.load_settings().expect("load v0.2.0 settings");
+            assert!(settings.onboarding_completed);
+            assert_eq!(settings.billing_tier, BillingTier::CreditsPaid);
+            assert_eq!(
+                settings.active_llm_provider_id.as_deref(),
+                Some("openai-prod")
+            );
+            assert_eq!(
+                settings.active_vision_provider_id.as_deref(),
+                Some(DEFAULT_GEMINI_PROVIDER_ID)
+            );
+            // v0.3.0 fields default cleanly without clobbering v0.2.0 data.
+            assert_eq!(
+                settings.local_stt.backend,
+                echo_core::LocalSttBackendKind::WhisperServer
+            );
+            assert!(!settings.local_stt.hybrid_send_images);
+            assert_eq!(settings.vad.silence_duration_ms, 700);
+
+            let providers = db.list_providers().expect("list preserved providers");
+            assert_eq!(providers.len(), 2);
+            assert_eq!(providers[0].id, DEFAULT_GEMINI_PROVIDER_ID);
+            assert_eq!(providers[1].id, "openai-prod");
+            assert_eq!(providers[1].default_model, "gpt-4o-mini");
+
+            let usages = db
+                .list_provider_usage()
+                .expect("list preserved provider usage");
+            assert_eq!(usages.len(), 1);
+            assert_eq!(usages[0].provider_id, "openai-prod");
+            assert_eq!(usages[0].requests_count, 19);
+            assert_eq!(usages[0].total_tokens, 6000);
+
+            let sessions = db.list_sessions(20).expect("list preserved sessions");
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].id, "sess-v020-1");
+            assert_eq!(sessions[0].total_tokens, 6000);
+
+            let turns = db
+                .get_session_turns("sess-v020-1")
+                .expect("list preserved turns");
+            assert_eq!(turns.len(), 1);
+            assert_eq!(
+                turns[0].detected_question.as_deref(),
+                Some("How does Raft elect a leader?")
+            );
+
+            // Verify sessions.provider_id row value and v3_hybrid_stt migration entry.
+            {
+                let guard = db.conn.lock().expect("db lock");
+                let sess_provider: Option<String> = guard
+                    .query_row(
+                        "SELECT provider_id FROM sessions WHERE id = 'sess-v020-1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .expect("query preserved sessions.provider_id");
+                assert_eq!(sess_provider.as_deref(), Some("openai-prod"));
+
+                let mut m_stmt = guard
+                    .prepare("SELECT version, name FROM schema_migrations ORDER BY version ASC")
+                    .expect("prepare migrations query");
+                let migrations: Vec<(i64, String)> = m_stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .expect("query migrations")
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .expect("collect migrations");
+                assert_eq!(
+                    migrations,
+                    vec![
+                        (1, "v1_baseline".to_string()),
+                        (2, "v2_multi_provider".to_string()),
+                        (3, "v3_hybrid_stt".to_string()),
+                    ]
+                );
+            }
+
+            // Exercise local_models CRUD on the migrated DB.
+            assert!(
+                db.list_local_models()
+                    .expect("list empty local models")
+                    .is_empty()
+            );
+            let rec = LocalModelRecord {
+                id: "ggml-large-v3-turbo-q5_0".to_string(),
+                kind: "stt_whisper_ggml".to_string(),
+                filename: "ggml-large-v3-turbo-q5_0.bin".to_string(),
+                path: "/tmp/models/ggml-large-v3-turbo-q5_0.bin".to_string(),
+                size_bytes: 574_000_000,
+                sha256: Some("abc123".to_string()),
+                license: "MIT".to_string(),
+                installed_at: 1_720_000_000,
+            };
+            db.upsert_local_model(&rec).expect("upsert local model");
+            let listed = db.list_local_models().expect("list local models");
+            assert_eq!(listed, vec![rec.clone()]);
+
+            // Upsert update replaces cleanly.
+            let updated_rec = LocalModelRecord {
+                size_bytes: 574_123_456,
+                ..rec
+            };
+            db.upsert_local_model(&updated_rec)
+                .expect("update local model");
+            let listed_after = db.list_local_models().expect("list updated local models");
+            assert_eq!(listed_after.len(), 1);
+            assert_eq!(listed_after[0].size_bytes, 574_123_456);
+
+            db.delete_local_model("ggml-large-v3-turbo-q5_0")
+                .expect("delete local model");
+            assert!(
+                db.list_local_models()
+                    .expect("list local models after delete")
+                    .is_empty()
+            );
+        }
+
+        // 3. Re-opening must be strictly idempotent.
+        {
+            let db_again = AppDatabase::open(&db_path).expect("re-open migrated v0.2.0 db");
+            assert_eq!(db_again.list_providers().expect("providers").len(), 2);
+            assert_eq!(db_again.list_provider_usage().expect("usage").len(), 1);
+            assert_eq!(db_again.list_sessions(20).expect("sessions").len(), 1);
+
+            let guard = db_again.conn.lock().expect("db lock");
+            let migration_count: i64 = guard
+                .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+                .expect("count migrations");
+            assert_eq!(migration_count, 3);
         }
 
         cleanup_sqlite_files(&db_path);

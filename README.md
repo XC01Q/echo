@@ -9,7 +9,7 @@
 
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Target-v0.2.0-indigo.svg" alt="Target v0.2.0" />
+    <img src="https://img.shields.io/badge/Target-v0.3.0-indigo.svg" alt="Target v0.3.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4.svg" alt="Windows 11 x64" />
     <img src="https://img.shields.io/badge/Built%20with-Tauri%202%20%2B%20Rust-FFC131.svg" alt="Tauri 2 + Rust" />
     <a href="https://github.com/XC01Q/echo/actions/workflows/ci.yml"><img src="https://github.com/XC01Q/echo/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
@@ -53,10 +53,19 @@ Echo AI is designed for transparent, ethical, and productive workflows:
   - Captures system audio (WASAPI loopback), microphone input, or a soft-clipped combined mix (`CombinedMixer`), resampling to **16 kHz mono PCM16** via Hann-windowed sinc resampling with a bounded drop-oldest queue and `25 Hz` throttled metering.
 - **Multi-Provider OS Keyring & Versioned Persistence (`secure-storage`, `src-tauri`):**
   - Stores per-provider secrets in Windows Credential Manager or Linux Secret Service (`org.freedesktop.secrets`), never in SQLite or JSON.
-  - Transactional `schema_migrations` in `echo.db` (`v1_baseline` and `v2_multi_provider`) preserving existing `v0.1.x` user data.
+  - Transactional `schema_migrations` in `echo.db` (`v1_baseline`, `v2_multi_provider`, and `v3_hybrid_stt`) preserving existing `v0.1.x` / `v0.2.x` user data.
 - **Capability-Aware Desktop UI & Floating Overlay (`src/`):**
-  - React 19 UI with `ProvidersView`, capability badges (`Native Audio`, `Vision`, `Streaming`), English / Ukrainian / Russian localization, 8 operating modes, 7 answer profiles, Knowledge Base (`echo_kb.db`), optional `xcap` screen capture, and Always-on-Top `#overlay` window.
+  - React 19 UI with `ProvidersView`, `LocalModelsView`, capability badges (`Native Audio`, `Vision`, `Streaming`), English / Ukrainian / Russian localization, 8 operating modes, 7 answer profiles, Knowledge Base (`echo_kb.db`), optional `xcap` screen capture, and Always-on-Top `#overlay` window.
 - **Windows Packaging:** Compiled and packaged as a Windows 11 x64 NSIS installer.
+
+### Newly Implemented (`v0.3.0` — Hybrid Intelligence)
+- **Local Whisper STT & Model Manager (`local-stt` + `LocalModelsView`):**
+  - Optional local speech-to-text via loopback `whisper-server` (`http://127.0.0.1:8178/inference`) or `whisper-cli` subprocess (`whisper_in_process` remains **planned/unsupported** in `v0.3.0`).
+  - Curated official `ggerganov/whisper.cpp` GGML `.bin` catalog (`ggml-tiny-q5_1` through `ggml-large-v3-q5_0`, recommending `ggml-large-v3-turbo-q5_0` for `EN`/`UK`/`RU`), resumable HTTPS downloads, SHA-256 verification, and manual `.bin` import.
+  - **Live vs. Mock Verification:** Verified end-to-end with offline mock loopback `whisper-server` integration tests; live use requires user-installed `whisper-server` or `whisper-cli` plus a downloaded GGML `.bin` model. See [`docs/LOCAL_STT.md`](./docs/LOCAL_STT.md).
+- **Pure-Rust Two-Stage VAD & Multilingual Question Detection (`local-stt` + `session-manager`):**
+  - `SpeechSegmenter` (adaptive RMS noise floor + Zero-Crossing Rate gate, bounded pre-roll, hangover silence, `max_utterance_ms` cap) feeds `QuestionDetector` (`EN`/`UK`/`RU`) and debounced, bounded `ConversationContextManager`.
+  - **Hybrid Privacy Guarantee:** Raw audio stays **100% local** (`whisper-server` URLs are strictly validated to loopback `localhost`/`127.0.0.1`/`[::1]`, `audio_seconds_sent == 0`), and `hybrid_send_images` is **disabled by default**. However, local STT does **not** make the text/context query sent to a Cloud LLM private—sanitized transcript text and bounded rolling context are still sent to your configured Cloud LLM (unless using `LiveTranscription`, which makes 0 LLM calls). See [`docs/HYBRID_MODE.md`](./docs/HYBRID_MODE.md).
 
 ### Experimental
 - **Linux (`audio-linux`, Wayland, AppImage & Arch `PKGBUILD`):**
@@ -65,7 +74,7 @@ Echo AI is designed for transparent, ethical, and productive workflows:
 - **Windows 11 Per-Process Audio Loopback:** Implemented via `ActivateAudioInterfaceAsync` (requires Windows 10 Build 20348+ / Windows 11); falls back to full render-endpoint WASAPI loopback on older builds.
 
 ### Planned
-- **`v0.3.0` — Hybrid Mode:** Local speech-to-text (**Whisper.cpp**) + **Silero / Rust VAD** pre-transcription so raw audio can stay on-device while compact text is routed to cloud reasoning providers.
+- **`v0.3.0` Follow-Up (`whisper_in_process`):** Optional in-process `whisper-rs` / FFI bindings remain planned/unsupported in `v0.3.0` (use `whisper-server` or `whisper-cli`).
 - **`v0.4.0` — Fully Offline Mode:** Local LLM inference via **Ollama**, **LM Studio**, and **llama.cpp** (including **AMD Radeon 780M Vulkan** acceleration) with a built-in **Model Manager** and zero external network traffic.
 
 ---
@@ -199,6 +208,8 @@ NO_STRIP=true npx tauri build --bundles appimage
 ## Documentation & Community
 
 - **AI Providers Guide:** [`docs/AI_PROVIDERS.md`](./docs/AI_PROVIDERS.md)
+- **Local Speech-to-Text (Whisper.cpp & VAD):** [`docs/LOCAL_STT.md`](./docs/LOCAL_STT.md)
+- **Hybrid Mode Architecture & Privacy:** [`docs/HYBRID_MODE.md`](./docs/HYBRID_MODE.md)
 - **Linux Runtime Test Plan:** [`docs/LINUX_RUNTIME_TEST_PLAN.md`](./docs/LINUX_RUNTIME_TEST_PLAN.md)
 - **Architecture:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Development Setup:** [`DEVELOPMENT.md`](./DEVELOPMENT.md)

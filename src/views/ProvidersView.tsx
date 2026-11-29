@@ -10,6 +10,7 @@ import {
   Mic,
   Plus,
   RefreshCw,
+  Shield,
   ShieldAlert,
   Trash2,
   Wifi,
@@ -27,6 +28,7 @@ import {
 import type {
   AppSettings,
   DiscoveredModel,
+  LocalSttBackendKind,
   PricingTier,
   ProcessingMode,
   ProviderCapabilities,
@@ -310,7 +312,17 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
   };
 
   const handleModeSelect = async (mode: ProcessingMode) => {
-    await onUpdateSettings({ ...settings, processing_mode: mode });
+    let nextSttEngine = settings.active_stt_engine;
+    if (mode === 'hybrid' && nextSttEngine === 'gemini_live') {
+      nextSttEngine = settings.local_stt.backend;
+    } else if (mode === 'cloud' && nextSttEngine !== 'gemini_live') {
+      nextSttEngine = 'gemini_live';
+    }
+    await onUpdateSettings({
+      ...settings,
+      processing_mode: mode,
+      active_stt_engine: nextSttEngine,
+    });
   };
 
   const draftCapabilities =
@@ -335,7 +347,6 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
       id: 'hybrid',
       title: t.providers.modeHybrid,
       desc: t.providers.modeHybridDesc,
-      upcoming: true,
     },
     {
       id: 'offline',
@@ -391,6 +402,16 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
             );
           })}
         </div>
+
+        {settings.processing_mode === 'hybrid' && (
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-start gap-2.5">
+            <Shield className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-semibold text-emerald-300">{t.providers.hybridPrivacyTitle}</div>
+              <p className="text-emerald-200/90">{t.providers.hybridPrivacyBanner}</p>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Engine Selectors */}
@@ -407,12 +428,25 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
             </span>
             <select
               value={settings.active_stt_engine}
-              onChange={(e) =>
-                onUpdateSettings({ ...settings, active_stt_engine: e.target.value })
-              }
+              onChange={(e) => {
+                const engine = e.target.value;
+                const isLocalBackend =
+                  engine === 'whisper_server' ||
+                  engine === 'whisper_cli' ||
+                  engine === 'whisper_in_process';
+                onUpdateSettings({
+                  ...settings,
+                  active_stt_engine: engine,
+                  local_stt: isLocalBackend
+                    ? { ...settings.local_stt, backend: engine as LocalSttBackendKind }
+                    : settings.local_stt,
+                });
+              }}
               className="w-full px-3 py-2 rounded-lg echo-surface-elevated border text-sm"
             >
               <option value="gemini_live">{t.providers.sttGeminiLive}</option>
+              <option value="whisper_server">{t.providers.sttWhisperServer}</option>
+              <option value="whisper_cli">{t.providers.sttWhisperCli}</option>
             </select>
           </label>
 
@@ -467,7 +501,9 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
           </label>
         </div>
 
-        {activeLlmProvider && !activeLlmProvider.capabilities.native_audio && (
+        {settings.processing_mode === 'cloud' &&
+          activeLlmProvider &&
+          !activeLlmProvider.capabilities.native_audio && (
           <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
             <span>{t.providers.nonNativeAudioHint}</span>

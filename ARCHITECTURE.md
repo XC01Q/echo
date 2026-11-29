@@ -13,15 +13,18 @@ flowchart LR
         L["audio-linux (PipeWire/Pulse)"]
     end
     AE["audio-engine\n(Resample 16 kHz Mono PCM16 + Drop-Oldest Queue)"]
-    SM["session-manager\n(11-State FSM + goAway Resumption)"]
+    VAD["local-stt (Optional Hybrid)\n(SpeechSegmenter VAD + WhisperServer/CLI + QuestionDetector)"]
+    SM["session-manager\n(11-State FSM + HybridSessionManager)"]
     AP["ai-providers / gemini-client\n(Live WS + Provider REST/SSE)"]
     API["Configured AI Provider\n(Gemini / OpenAI / Anthropic / OpenRouter / Groq / DeepSeek / Compatible)"]
     IPC["src-tauri\n(Channel<LiveEvent> + Scoped emit_to)"]
-    UI["React 19 UI & #overlay\n(ProvidersView + rAF Meter + XSS-Safe Markdown/KaTeX)"]
+    UI["React 19 UI & #overlay\n(ProvidersView + LocalModelsView + rAF Meter + XSS-Safe Markdown/KaTeX)"]
 
     W --> AE
     L --> AE
-    AE --> SM
+    AE -->|Cloud Mode| SM
+    AE -->|Hybrid Mode| VAD
+    VAD -->|Sanitized Text + Context| SM
     SM --> AP
     AP <--> API
     SM --> IPC
@@ -39,7 +42,7 @@ Monitor / Window / Region
 
 ## 2. Workspace Crates
 
-Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 12 library crates, 1 offline test server, and 1 Tauri host binary:
+Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 13 library crates, 1 offline test server, and 1 Tauri host binary:
 
 | Crate / Package | Path | Responsibility |
 | :--- | :--- | :--- |
@@ -49,7 +52,8 @@ Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 12 library crates,
 | `audio-windows` | `crates/audio-windows` | Windows WASAPI loopback, microphone capture, per-process loopback (`ActivateAudioInterfaceAsync`), finite event waits (`wait_for_event(20)`), Bluetooth HFP & USB device detection. |
 | `audio-linux` | `crates/audio-linux` | Linux PipeWire/PulseAudio monitor & source capture, `pactl`/`wpctl` node enumeration. |
 | `gemini-client` | `crates/gemini-client` | Official `v1beta` WebSocket Live client (`tokio-tungstenite` + `rustls`), REST `models`, `streamGenerateContent` SSE, Files API upload/delete, `SecretString` redaction. |
-| `session-manager` | `crates/session-manager` | 11-state FSM, `CancellationToken` lifecycle, `goAway` preemptive reconnect with `sessionResumption` handle, capped exponential backoff + jitter, hard-stop on `429`/auth errors. |
+| `local-stt` | `crates/local-stt` | Pure-Rust two-stage VAD (`SpeechSegmenter`), WAV/multipart encoder, loopback `WhisperServerStt` (`http://127.0.0.1:8178/inference`) & `WhisperCliStt` backends, multilingual (`EN`/`UK`/`RU`) `QuestionDetector`, `ConversationContextManager`, and `WhisperModelCatalog` / `ModelManager`. |
+| `session-manager` | `crates/session-manager` | 11-state FSM, `CancellationToken` lifecycle, `goAway` preemptive reconnect with `sessionResumption` handle, `HybridSessionManager` (VAD → local STT → question detection → text LLM), capped exponential backoff + jitter, hard-stop on `429`/auth errors. |
 | `quota-manager` | `crates/quota-manager` | `FreeOnly` vs `CreditsPaid` guardrails, `PricingTier` enforcement (`LocalFree`, `VerifiedFreeTier`, `PotentiallyPaid`, `UnknownPricing`), per-provider usage tracking, daily/session/USD thresholds, `is_local_estimate = true`. |
 | `secure-storage` | `crates/secure-storage` | Multi-entry `keyring` v3 OS secret store (`windows-native` / `sync-secret-service` + `crypto-rust`), `validate_secret_entry_id` (`1..=64` `[a-zA-Z0-9_-]`), Windows 2560-byte UTF-16LE guard, and `InMemorySecretStore` for tests. |
 | `screen-capture` | `crates/screen-capture` | `xcap` monitor/window/region capture (off by default), JPEG compression, `32x32` luma thumbnail diffing. |
@@ -63,7 +67,7 @@ Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 12 library crates,
 ## 3. Universal AI Provider Engine (`echo-core/src/provider.rs` & `crates/ai-providers`)
 
 - **Core Contracts (`crates/echo-core/src/provider.rs`):**
-  - `ProcessingMode`: `Cloud` (default), `Hybrid` (planned `v0.3.0`), and `Offline` (planned `v0.4.0`).
+  - `ProcessingMode`: `Cloud` (default), `Hybrid` (implemented in `v0.3.0`), and `Offline` (planned `v0.4.0`).
   - `ProviderKind`: `Gemini`, `OpenAi`, `Anthropic`, `OpenRouter`, `Groq`, `DeepSeek`, `OpenAiCompatible`, plus local placeholders `Ollama`, `LmStudio`, `LlamaCppServer`.
   - `ProviderCapabilities`: Declares `native_audio`, `text_input`, `text_output`, `vision`, `streaming`, `function_calling`, `session_resumption`, `transcription`, `usage_accounting`, `local_inference`, `model_discovery`, and `max_context_tokens`.
   - Traits: `AiProvider`, `TextGenerationProvider`, `VisionProvider`, `ModelDiscovery`, `RealtimeAudioProvider`, and `SpeechToTextProvider`.
@@ -107,11 +111,13 @@ Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 12 library crates,
   - `schema_migrations` tracks applied versions transactionally:
     - `1` (`v1_baseline`): Creates `app_settings`, `sessions`, and `conversation_turns`.
     - `2` (`v2_multi_provider`): Adds `ai_providers` table, `sessions.provider_id` column, and seeds `default-gemini` from existing `app_settings` so `v0.1.x` user data migrates cleanly.
+    - `3` (`v3_hybrid_stt`): Adds `local_models` table for tracking installed/imported Whisper GGML `.bin` models alongside `VadSettings` and `LocalSttSettings`.
 - **Tauri 2 IPC & Least-Privilege Capabilities:**
   - `LiveEvent` updates stream via `tauri::ipc::Channel<LiveEvent>`; `#overlay` updates use scoped `emit_to`.
   - `src-tauri/tauri.conf.json` enforces strict CSP (`connect-src 'self' ipc: http://ipc.localhost;`) and separates `main` (`capabilities/default.json`) and `overlay` (`capabilities/overlay.json`).
 - **Frontend (`src/`):**
   - `src/views/ProvidersView.tsx`: Capability-aware provider management UI (provider creation/editing, OS keyring secret save/delete, health check, model discovery, `PricingTier` badges, and `FreeOnly` warnings).
+  - `src/views/LocalModelsView.tsx`: Local Whisper GGML `.bin` model catalog, resumable downloads, manual `.bin` import, VAD tuning, and `whisper-server` / `whisper-cli` configuration (SHA-256 verification is implemented in `crates/local-stt` / `ModelManager` when a catalog entry specifies `sha256`).
   - `useRef` + `requestAnimationFrame` (`rAF`) audio meter at 25 Hz.
   - `MarkdownRenderer.tsx` chains `rehype-sanitize` **before** `rehype-katex` (`trust: false`, no `rehype-raw`, no `dangerouslySetInnerHTML`).
 

@@ -26,6 +26,8 @@ pub enum MockProviderScenario {
     SlowStream,
     /// Returns `302 Found` with `Location: <target>` to verify redirects are blocked.
     Redirect302 { location: String },
+    /// Whisper loopback `POST /inference` multipart STT endpoint returning `{"text": transcript}`.
+    WhisperInference { transcript: String },
 }
 
 /// Recorded HTTP request observed by [`MockProviderServer`].
@@ -43,6 +45,50 @@ impl RecordedHttpRequest {
         self.headers
             .get(&name.to_ascii_lowercase())
             .map(String::as_str)
+    }
+
+    /// Returns `true` if the `Content-Type` header indicates `multipart/form-data`.
+    pub fn is_multipart(&self) -> bool {
+        self.header("content-type")
+            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("multipart/form-data"))
+    }
+
+    /// Extracts `filename="..."` values from `Content-Disposition` headers in a multipart body.
+    pub fn multipart_filenames(&self) -> Vec<String> {
+        let mut filenames = Vec::new();
+        for line in self.body.split("\r\n") {
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("content-disposition:")
+                && let Some(idx) = lower.find("filename=\"")
+            {
+                let rest = &line[idx + "filename=\"".len()..];
+                if let Some(end) = rest.find('"') {
+                    filenames.push(rest[..end].to_string());
+                }
+            }
+        }
+        filenames
+    }
+
+    /// Extracts `Content-Type:` values from multipart part headers in the body.
+    pub fn multipart_part_content_types(&self) -> Vec<String> {
+        let mut types = Vec::new();
+        for line in self.body.split("\r\n") {
+            let lower = line.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("content-type:") {
+                let original_rest = &line[line.len() - rest.len()..];
+                let trimmed = original_rest.trim();
+                if !trimmed.is_empty() {
+                    types.push(trimmed.to_string());
+                }
+            }
+        }
+        types
+    }
+
+    /// Returns `true` if the recorded body contains a RIFF/WAVE header.
+    pub fn contains_wav_header(&self) -> bool {
+        self.body.contains("RIFF") && self.body.contains("WAVE")
     }
 }
 
@@ -532,6 +578,17 @@ async fn handle_scenario(
                 }
             }
             finish_chunked(socket).await;
+        }
+        MockProviderScenario::WhisperInference { transcript } => {
+            if req.method == "GET" && req.path.ends_with("/health") {
+                let body = json!({ "status": "ok" }).to_string();
+                write_http_response(socket, "200 OK", "application/json", &[], &body).await;
+            } else if req.method == "POST" && req.path.ends_with("/inference") {
+                let body = json!({ "text": transcript }).to_string();
+                write_http_response(socket, "200 OK", "application/json", &[], &body).await;
+            } else {
+                write_http_response(socket, "404 Not Found", "application/json", &[], "{}").await;
+            }
         }
     }
 }

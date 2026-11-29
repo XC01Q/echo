@@ -14,7 +14,12 @@ import {
   Zap,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n';
-import { canProviderUseNativeAudio, canProviderUseVision, echoApi } from '../lib/tauri';
+import {
+  canProviderUseNativeAudio,
+  canProviderUseVision,
+  canSendImagesInCurrentMode,
+  echoApi,
+} from '../lib/tauri';
 import type { AppSettings, ProviderSummary, SessionState, UsageSnapshot } from '../types/echo';
 import { AudioMeter, type AudioMeterLevel } from '../components/AudioMeter';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
@@ -78,7 +83,16 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
     providers.find((p) => p.config.id === settings.active_vision_provider_id) ??
     activeLlmProvider;
   const visionSupported = canProviderUseVision(activeVisionProvider);
+  const canSendImages = canSendImagesInCurrentMode(settings, activeVisionProvider);
+  const hybridImageGated =
+    settings.processing_mode === 'hybrid' && !settings.local_stt.hybrid_send_images;
   const nativeAudioSupported = canProviderUseNativeAudio(activeLlmProvider);
+  const sttEngineLabel =
+    settings.active_stt_engine === 'whisper_server'
+      ? t.providers.sttWhisperServer
+      : settings.active_stt_engine === 'whisper_cli'
+        ? t.providers.sttWhisperCli
+        : t.providers.sttGeminiLive;
   const privacyBadge =
     settings.processing_mode === 'offline'
       ? t.providers.privacyOfflineBadge
@@ -183,8 +197,14 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
                 .then((res) => setCaptureNote(`${res.width}x${res.height}`))
                 .catch(() => undefined)
             }
-            disabled={!visionSupported}
-            title={!visionSupported ? t.providers.visionDisabledHint : undefined}
+            disabled={!canSendImages}
+            title={
+              hybridImageGated
+                ? t.providers.hybridImageGatedHint
+                : !visionSupported
+                  ? t.providers.visionDisabledHint
+                  : undefined
+            }
             className="px-3 py-2 rounded-lg echo-surface-elevated border text-sm flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Camera className="w-4 h-4" />
@@ -204,7 +224,11 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs echo-text-muted">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-[var(--text-primary)]">
-              {activeLlmProvider ? `${activeLlmProvider.config.name} · ${activeLlmProvider.config.default_model}` : settings.live_model}
+              {settings.processing_mode === 'hybrid'
+                ? `${sttEngineLabel} (${settings.local_stt.model_id}) → ${activeLlmProvider ? `${activeLlmProvider.config.name} · ${activeLlmProvider.config.default_model}` : settings.text_model}`
+                : activeLlmProvider
+                  ? `${activeLlmProvider.config.name} · ${activeLlmProvider.config.default_model}`
+                  : settings.live_model}
             </span>
             <span className="px-2 py-0.5 rounded-full echo-surface-elevated border flex items-center gap-1">
               <Shield className="w-3 h-3 text-emerald-400" />
@@ -218,13 +242,19 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
           </span>
         </div>
         {activeLlmProvider && <CapabilityBadges capabilities={activeLlmProvider.capabilities} t={t} />}
-        {!visionSupported && (
+        {hybridImageGated && (
+          <div className="text-xs text-emerald-300 flex items-center gap-1.5">
+            <Shield className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.providers.hybridImageGatedHint}</span>
+          </div>
+        )}
+        {!hybridImageGated && !visionSupported && (
           <div className="text-xs text-amber-300 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>{t.providers.visionDisabledHint}</span>
           </div>
         )}
-        {activeLlmProvider && !nativeAudioSupported && (
+        {settings.processing_mode === 'cloud' && activeLlmProvider && !nativeAudioSupported && (
           <div className="text-xs text-amber-300 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>{t.providers.nonNativeAudioHint}</span>

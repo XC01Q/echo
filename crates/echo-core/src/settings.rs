@@ -122,6 +122,73 @@ impl Default for PrivacySettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VadSettings {
+    pub sensitivity: f32,
+    pub speech_threshold: f32,
+    pub silence_duration_ms: u32,
+    pub pre_roll_ms: u32,
+    pub post_roll_ms: u32,
+    pub max_utterance_ms: u32,
+}
+
+impl Default for VadSettings {
+    fn default() -> Self {
+        Self {
+            sensitivity: 0.6,
+            speech_threshold: 0.015,
+            silence_duration_ms: 700,
+            pre_roll_ms: 300,
+            post_roll_ms: 250,
+            max_utterance_ms: 15000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSttBackendKind {
+    #[default]
+    WhisperServer,
+    WhisperCli,
+    WhisperInProcess,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LocalSttSettings {
+    pub backend: LocalSttBackendKind,
+    pub model_id: String,
+    pub language: String,
+    pub threads: u8,
+    pub use_gpu: bool,
+    pub server_url: Option<String>,
+    pub cli_path: Option<String>,
+    pub models_dir: Option<String>,
+    pub hybrid_send_images: bool,
+    pub question_debounce_ms: u32,
+    pub context_window_turns: usize,
+}
+
+impl Default for LocalSttSettings {
+    fn default() -> Self {
+        Self {
+            backend: LocalSttBackendKind::WhisperServer,
+            model_id: "ggml-large-v3-turbo-q5_0".to_string(),
+            language: "auto".to_string(),
+            threads: 4,
+            use_gpu: false,
+            server_url: Some("http://127.0.0.1:8178".to_string()),
+            cli_path: None,
+            models_dir: None,
+            hybrid_send_images: false,
+            question_debounce_ms: 900,
+            context_window_turns: 12,
+        }
+    }
+}
+
 /// Complete persisted non-secret settings (never stores API key).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -160,6 +227,12 @@ pub struct AppSettings {
     /// Active speech-to-text engine identifier (defaults to `"gemini_live"`).
     #[serde(default = "default_active_stt_engine")]
     pub active_stt_engine: String,
+    /// Voice activity detection settings for local STT segmentation.
+    #[serde(default)]
+    pub vad: VadSettings,
+    /// Local speech-to-text and hybrid intelligence settings.
+    #[serde(default)]
+    pub local_stt: LocalSttSettings,
 }
 
 impl Default for AppSettings {
@@ -191,6 +264,8 @@ impl Default for AppSettings {
             active_llm_provider_id: default_active_llm_provider_id(),
             active_vision_provider_id: None,
             active_stt_engine: default_active_stt_engine(),
+            vad: VadSettings::default(),
+            local_stt: LocalSttSettings::default(),
         }
     }
 }
@@ -274,5 +349,98 @@ mod tests {
         );
         assert_eq!(parsed.active_vision_provider_id, None);
         assert_eq!(parsed.active_stt_engine, "gemini_live");
+        assert_eq!(parsed.vad, VadSettings::default());
+        assert_eq!(parsed.local_stt, LocalSttSettings::default());
+    }
+
+    #[test]
+    fn deserializes_v020_app_settings_json_with_vad_and_local_stt_defaults() {
+        let v020_json = r#"{
+            "onboarding_completed": true,
+            "billing_tier": "free_only",
+            "live_model": "gemini-3.8-live",
+            "text_model": "gemini-3.8-flash",
+            "app_mode": "auto_answer",
+            "answer_profile": "short",
+            "response_language": { "kind": "auto" },
+            "ui_language": "en",
+            "theme": "dark",
+            "reduced_power_mode": false,
+            "custom_instructions": null,
+            "domain_topic": "Rust",
+            "active_workspace_id": "ws-1",
+            "audio_mode": { "kind": "system_audio" },
+            "system_device_id": "dev-sys",
+            "mic_device_id": null,
+            "overlay": {
+                "always_on_top": true,
+                "opacity": 0.94,
+                "font_size_px": 14,
+                "x": 100,
+                "y": 120,
+                "width": 420,
+                "height": 300,
+                "collapsed": false
+            },
+            "shortcuts": {
+                "toggle_listening": "CommandOrControl+Shift+L",
+                "pause_resume": "CommandOrControl+Shift+P",
+                "answer_now": "CommandOrControl+Shift+Enter",
+                "toggle_overlay": "CommandOrControl+Shift+O",
+                "capture_screenshot": "CommandOrControl+Shift+S",
+                "clear_context": "CommandOrControl+Shift+X"
+            },
+            "screen_capture": {
+                "enabled": false,
+                "interval_secs": 5,
+                "jpeg_quality": 75,
+                "max_dimension_px": 1280,
+                "change_threshold": 0.04
+            },
+            "privacy": {
+                "save_raw_audio": false,
+                "save_transcripts": true,
+                "acknowledged_cloud_processing": true
+            },
+            "usage_limits": {
+                "max_session_minutes": 60,
+                "max_daily_requests": 500,
+                "max_estimated_usd": 1.0,
+                "stop_on_limit": true
+            },
+            "mute_model_audio_output": true,
+            "processing_mode": "hybrid",
+            "active_llm_provider_id": "default-gemini",
+            "active_vision_provider_id": null,
+            "active_stt_engine": "whisper_local"
+        }"#;
+
+        let parsed: AppSettings = serde_json::from_str(v020_json)
+            .expect("v0.2.0 AppSettings JSON must deserialize cleanly");
+        assert_eq!(parsed.processing_mode, ProcessingMode::Hybrid);
+        assert_eq!(parsed.active_stt_engine, "whisper_local");
+        assert_eq!(parsed.vad, VadSettings::default());
+        assert!((parsed.vad.sensitivity - 0.6).abs() < f32::EPSILON);
+        assert!((parsed.vad.speech_threshold - 0.015).abs() < f32::EPSILON);
+        assert_eq!(parsed.vad.silence_duration_ms, 700);
+        assert_eq!(parsed.vad.pre_roll_ms, 300);
+        assert_eq!(parsed.vad.post_roll_ms, 250);
+        assert_eq!(parsed.vad.max_utterance_ms, 15000);
+
+        assert_eq!(parsed.local_stt, LocalSttSettings::default());
+        assert_eq!(parsed.local_stt.backend, LocalSttBackendKind::WhisperServer);
+        assert_eq!(parsed.local_stt.model_id, "ggml-large-v3-turbo-q5_0");
+        assert_eq!(parsed.local_stt.language, "auto");
+        assert_eq!(parsed.local_stt.threads, 4);
+        assert!(!parsed.local_stt.use_gpu);
+        assert_eq!(
+            parsed.local_stt.server_url.as_deref(),
+            Some("http://127.0.0.1:8178")
+        );
+        assert_eq!(parsed.local_stt.cli_path, None);
+        assert_eq!(parsed.local_stt.models_dir, None);
+        assert!(!parsed.local_stt.hybrid_send_images);
+        assert_eq!(parsed.local_stt.question_debounce_ms, 900);
+        assert_eq!(parsed.local_stt.context_window_turns, 12);
     }
 }

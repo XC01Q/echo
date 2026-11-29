@@ -9,6 +9,10 @@ import type {
   DiagnosticsSnapshot,
   DiscoveredModel,
   LiveEvent,
+  LocalSttModel,
+  LocalSttSettings,
+  LocalSttStatus,
+  ModelDownloadProgress,
   ModelInfo,
   OverlaySettings,
   PricingTier,
@@ -21,6 +25,7 @@ import type {
   ScreenTarget,
   SessionRecord,
   UsageSnapshot,
+  VadSettings,
   Workspace,
   WorkspaceDocument,
 } from '../types/echo';
@@ -37,7 +42,30 @@ export function isTauriRuntime(): boolean {
 
 // --- Preview / Test Fallback State (used only outside Tauri WebView) ---
 
-const DEFAULT_SETTINGS: AppSettings = {
+export const DEFAULT_VAD_SETTINGS: VadSettings = {
+  sensitivity: 0.6,
+  speech_threshold: 0.015,
+  silence_duration_ms: 700,
+  pre_roll_ms: 300,
+  post_roll_ms: 250,
+  max_utterance_ms: 15000,
+};
+
+export const DEFAULT_LOCAL_STT_SETTINGS: LocalSttSettings = {
+  backend: 'whisper_server',
+  model_id: 'ggml-large-v3-turbo-q5_0',
+  language: 'auto',
+  threads: 4,
+  use_gpu: false,
+  server_url: 'http://127.0.0.1:8178',
+  cli_path: null,
+  models_dir: null,
+  hybrid_send_images: false,
+  question_debounce_ms: 900,
+  context_window_turns: 12,
+};
+
+export const DEFAULT_SETTINGS: AppSettings = {
   onboarding_completed: false,
   billing_tier: 'free_only',
   live_model: 'gemini-3.8-live',
@@ -95,6 +123,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   active_llm_provider_id: 'default-gemini',
   active_vision_provider_id: 'default-gemini',
   active_stt_engine: 'gemini_live',
+  vad: { ...DEFAULT_VAD_SETTINGS },
+  local_stt: { ...DEFAULT_LOCAL_STT_SETTINGS },
 };
 
 const PREVIEW_MODELS: ModelInfo[] = [
@@ -236,11 +266,35 @@ export function isLoopbackUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   try {
     const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
     const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
     return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
   } catch {
     return false;
   }
+}
+
+export function getWhisperCliPlaceholder(platformHint?: string): string {
+  const hint =
+    platformHint ??
+    (typeof navigator !== 'undefined'
+      ? `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`
+      : '');
+  if (/windows|\bwin(32|64)\b/i.test(hint)) {
+    return 'C:\\whisper\\whisper-cli.exe';
+  }
+  if (/macintosh|mac os|darwin|\bmac/i.test(hint)) {
+    return '/opt/homebrew/bin/whisper-cli';
+  }
+  if (/linux|x11|wayland/i.test(hint)) {
+    return '/usr/local/bin/whisper-cli';
+  }
+  return 'whisper-cli';
 }
 
 export function canUseLocalFreePricing(
@@ -340,6 +394,165 @@ export function canProviderUseVision(provider: ProviderSummary | null | undefine
 export function canProviderUseNativeAudio(provider: ProviderSummary | null | undefined): boolean {
   return Boolean(provider?.capabilities.native_audio);
 }
+
+function clampNumber(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+export function clampVadSettings(vad: VadSettings): VadSettings {
+  return {
+    sensitivity: Number(clampNumber(vad.sensitivity, 0, 1, DEFAULT_VAD_SETTINGS.sensitivity).toFixed(2)),
+    speech_threshold: Number(
+      clampNumber(vad.speech_threshold, 0.001, 0.5, DEFAULT_VAD_SETTINGS.speech_threshold).toFixed(3)
+    ),
+    silence_duration_ms: Math.round(
+      clampNumber(vad.silence_duration_ms, 150, 5000, DEFAULT_VAD_SETTINGS.silence_duration_ms)
+    ),
+    pre_roll_ms: Math.round(clampNumber(vad.pre_roll_ms, 0, 2000, DEFAULT_VAD_SETTINGS.pre_roll_ms)),
+    post_roll_ms: Math.round(clampNumber(vad.post_roll_ms, 0, 2000, DEFAULT_VAD_SETTINGS.post_roll_ms)),
+    max_utterance_ms: Math.round(
+      clampNumber(vad.max_utterance_ms, 2000, 120000, DEFAULT_VAD_SETTINGS.max_utterance_ms)
+    ),
+  };
+}
+
+export function canStartHybridSession(settings: AppSettings): boolean {
+  if (settings.processing_mode !== 'hybrid') return false;
+  if (!settings.active_llm_provider_id) return false;
+  if (!settings.local_stt.model_id.trim()) return false;
+  if (settings.local_stt.backend === 'whisper_server') {
+    return isLoopbackUrl(settings.local_stt.server_url);
+  }
+  if (settings.local_stt.backend === 'whisper_cli') {
+    return Boolean(settings.local_stt.cli_path?.trim());
+  }
+  return true;
+}
+
+export function canSendImagesInCurrentMode(
+  settings: Pick<AppSettings, 'processing_mode' | 'local_stt'>,
+  capsOrProvider?: ProviderCapabilities | ProviderSummary | null
+): boolean {
+  if (settings.processing_mode === 'offline') return false;
+  if (settings.processing_mode === 'hybrid' && !settings.local_stt.hybrid_send_images) {
+    return false;
+  }
+  if (!capsOrProvider) return false;
+  const caps = 'capabilities' in capsOrProvider ? capsOrProvider.capabilities : capsOrProvider;
+  return Boolean(caps.vision);
+}
+
+const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
+  {
+    id: 'ggml-tiny-q5_1',
+    filename: 'ggml-tiny-q5_1.bin',
+    display_name: 'Whisper Tiny (Q5_1)',
+    size_bytes: 32_152_673,
+    ram_required_mb: 125,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin',
+    sha256: '818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7',
+  },
+  {
+    id: 'ggml-base-q5_1',
+    filename: 'ggml-base-q5_1.bin',
+    display_name: 'Whisper Base (Q5_1)',
+    size_bytes: 59_707_625,
+    ram_required_mb: 210,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
+    sha256: '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898',
+  },
+  {
+    id: 'ggml-small-q5_1',
+    filename: 'ggml-small-q5_1.bin',
+    display_name: 'Whisper Small (Q5_1)',
+    size_bytes: 190_085_487,
+    ram_required_mb: 520,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
+    sha256: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
+  },
+  {
+    id: 'ggml-medium-q5_0',
+    filename: 'ggml-medium-q5_0.bin',
+    display_name: 'Whisper Medium (Q5_0)',
+    size_bytes: 539_212_467,
+    ram_required_mb: 1300,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin',
+    sha256: '19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f',
+  },
+  {
+    id: 'ggml-large-v3-turbo-q5_0',
+    filename: 'ggml-large-v3-turbo-q5_0.bin',
+    display_name: 'Whisper Large v3 Turbo (Q5_0)',
+    size_bytes: 574_041_195,
+    ram_required_mb: 1400,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: true,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin',
+    sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
+  },
+  {
+    id: 'ggml-large-v3-turbo-q8_0',
+    filename: 'ggml-large-v3-turbo-q8_0.bin',
+    display_name: 'Whisper Large v3 Turbo (Q8_0)',
+    size_bytes: 874_188_075,
+    ram_required_mb: 1900,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin',
+    sha256: '317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1',
+  },
+  {
+    id: 'ggml-large-v3-q5_0',
+    filename: 'ggml-large-v3-q5_0.bin',
+    display_name: 'Whisper Large v3 (Q5_0)',
+    size_bytes: 1_081_140_203,
+    ram_required_mb: 2200,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin',
+    sha256: 'd75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1',
+  },
+];
+
+let previewSttModels: LocalSttModel[] = structuredClone(PREVIEW_STT_MODELS_CATALOG);
+const previewDownloadCancelled = new Set<string>();
 
 let previewProviders: ProviderConfig[] = [
   {
@@ -856,4 +1069,147 @@ export const echoApi = {
     call<ProviderUsageSnapshot[]>('get_provider_usage', undefined, () =>
       structuredClone(previewProviderUsage)
     ),
+
+  // Local STT Models & Hybrid Diagnostics (v0.3.0)
+  listSttModels: () =>
+    call<LocalSttModel[]>('list_stt_models', undefined, () =>
+      structuredClone(previewSttModels)
+    ),
+  downloadSttModel: async (
+    modelId: string,
+    onProgress: (progress: ModelDownloadProgress) => void
+  ): Promise<LocalSttModel> => {
+    if (isTauriRuntime()) {
+      const channel = new Channel<ModelDownloadProgress>();
+      channel.onmessage = onProgress;
+      return invoke<LocalSttModel>('download_stt_model', { modelId, onProgress: channel });
+    }
+    previewDownloadCancelled.delete(modelId);
+    const idx = previewSttModels.findIndex((m) => m.id === modelId);
+    if (idx < 0) {
+      throw new Error(`Unknown STT model "${modelId}".`);
+    }
+    const model = previewSttModels[idx];
+    const total = model.size_bytes;
+    const steps = 4;
+    for (let step = 1; step <= steps; step++) {
+      if (previewDownloadCancelled.has(modelId)) {
+        onProgress({
+          model_id: modelId,
+          downloaded_bytes: Math.round((total * (step - 1)) / steps),
+          total_bytes: total,
+          status: 'cancelled',
+          error: null,
+        });
+        throw new Error(`Download cancelled for "${modelId}".`);
+      }
+      onProgress({
+        model_id: modelId,
+        downloaded_bytes: Math.round((total * step) / steps),
+        total_bytes: total,
+        status: step === steps ? 'completed' : 'downloading',
+        error: null,
+      });
+      if (step < steps) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    }
+    const updated: LocalSttModel = {
+      ...model,
+      installed: true,
+      installed_path: `preview://models/${model.filename}`,
+      installed_bytes: total,
+    };
+    previewSttModels[idx] = updated;
+    return structuredClone(updated);
+  },
+  cancelModelDownload: (modelId: string) =>
+    call<void>('cancel_model_download', { modelId }, () => {
+      previewDownloadCancelled.add(modelId);
+    }),
+  deleteSttModel: (modelId: string) =>
+    call<void>('delete_stt_model', { modelId }, () => {
+      const idx = previewSttModels.findIndex((m) => m.id === modelId);
+      if (idx >= 0) {
+        previewSttModels[idx] = {
+          ...previewSttModels[idx],
+          installed: false,
+          installed_path: null,
+          installed_bytes: null,
+        };
+      }
+    }),
+  importLocalSttModel: (sourcePath: string) =>
+    call<LocalSttModel>('import_local_stt_model', { sourcePath }, () => {
+      const trimmed = sourcePath.trim();
+      if (!trimmed || !trimmed.toLowerCase().endsWith('.bin')) {
+        throw new Error('Please select a valid GGML .bin model file.');
+      }
+      const filename = trimmed.split(/[\\/]/).pop() || 'custom-whisper.bin';
+      const id = filename.replace(/\.bin$/i, '');
+      const imported: LocalSttModel = {
+        id,
+        filename,
+        display_name: `Imported (${filename})`,
+        size_bytes: 150_000_000,
+        ram_required_mb: 800,
+        languages: ['auto', 'en', 'uk', 'ru'],
+        license: 'MIT',
+        recommended: false,
+        installed: true,
+        installed_path: trimmed,
+        installed_bytes: 150_000_000,
+        download_url: '',
+        sha256: '',
+      };
+      const existingIdx = previewSttModels.findIndex((m) => m.id === id);
+      if (existingIdx >= 0) {
+        previewSttModels[existingIdx] = imported;
+      } else {
+        previewSttModels = [...previewSttModels, imported];
+      }
+      return structuredClone(imported);
+    }),
+  testLocalStt: () =>
+    call<LocalSttStatus>('test_local_stt', undefined, () => {
+      const cfg = previewSettings.local_stt;
+      if (cfg.backend === 'whisper_server') {
+        if (!isLoopbackUrl(cfg.server_url)) {
+          return {
+            ok: false,
+            backend: cfg.backend,
+            message: 'Whisper server URL must be a loopback address (127.0.0.1 / localhost).',
+            latency_ms: null,
+          };
+        }
+        return {
+          ok: true,
+          backend: cfg.backend,
+          message: `Preview mode: Whisper server reachable at ${cfg.server_url}.`,
+          latency_ms: 24,
+        };
+      }
+      if (cfg.backend === 'whisper_cli') {
+        if (!cfg.cli_path?.trim()) {
+          return {
+            ok: false,
+            backend: cfg.backend,
+            message: 'Specify the path to whisper-cli executable.',
+            latency_ms: null,
+          };
+        }
+        return {
+          ok: true,
+          backend: cfg.backend,
+          message: `Preview mode: whisper-cli ready at ${cfg.cli_path}.`,
+          latency_ms: 35,
+        };
+      }
+      return {
+        ok: true,
+        backend: cfg.backend,
+        message: 'Preview mode: In-process Whisper backend selected.',
+        latency_ms: 18,
+      };
+    }),
 };

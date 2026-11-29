@@ -43,7 +43,7 @@ impl SessionFsm {
             (Listening, Processing | Responding | Paused | Reconnecting) => true,
             (Processing, Responding | Listening | Paused | Reconnecting) => true,
             (Responding, Listening | Processing | Paused | Reconnecting) => true,
-            (Paused, Listening | Ready | Reconnecting) => true,
+            (Paused, Listening | Ready | Processing | Responding | Reconnecting) => true,
             (Reconnecting, Connecting | Ready | Listening) => true,
             _ => false,
         }
@@ -121,6 +121,10 @@ mod tests {
         assert!(fsm.transition(SessionState::Processing, None, &tx).await);
         assert!(fsm.transition(SessionState::Responding, None, &tx).await);
         assert!(fsm.transition(SessionState::Paused, None, &tx).await);
+        assert!(fsm.transition(SessionState::Processing, None, &tx).await);
+        assert!(fsm.transition(SessionState::Paused, None, &tx).await);
+        assert!(fsm.transition(SessionState::Responding, None, &tx).await);
+        assert!(fsm.transition(SessionState::Paused, None, &tx).await);
         assert!(fsm.transition(SessionState::Listening, None, &tx).await);
         assert!(fsm.transition(SessionState::Reconnecting, None, &tx).await);
         assert!(fsm.transition(SessionState::Connecting, None, &tx).await);
@@ -136,7 +140,7 @@ mod tests {
         while rx.try_recv().is_ok() {
             count += 1;
         }
-        assert_eq!(count, 12);
+        assert_eq!(count, 16);
     }
 
     #[test]

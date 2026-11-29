@@ -197,6 +197,70 @@ export interface UsageLimits {
   stop_on_limit: boolean;
 }
 
+export interface VadSettings {
+  sensitivity: number;
+  speech_threshold: number;
+  silence_duration_ms: number;
+  pre_roll_ms: number;
+  post_roll_ms: number;
+  max_utterance_ms: number;
+}
+
+export type LocalSttBackendKind = 'whisper_server' | 'whisper_cli' | 'whisper_in_process';
+
+export interface LocalSttSettings {
+  backend: LocalSttBackendKind;
+  model_id: string;
+  language: string;
+  threads: number;
+  use_gpu: boolean;
+  server_url: string | null;
+  cli_path: string | null;
+  models_dir: string | null;
+  hybrid_send_images: boolean;
+  question_debounce_ms: number;
+  context_window_turns: number;
+}
+
+export interface LocalSttModel {
+  id: string;
+  filename: string;
+  display_name: string;
+  size_bytes: number;
+  ram_required_mb: number;
+  languages: string[];
+  license: string;
+  recommended: boolean;
+  installed: boolean;
+  installed_path: string | null;
+  installed_bytes: number | null;
+  download_url: string;
+  sha256: string;
+}
+
+export type ModelDownloadStatus =
+  | 'queued'
+  | 'downloading'
+  | 'paused'
+  | 'completed'
+  | 'cancelled'
+  | 'error';
+
+export interface ModelDownloadProgress {
+  model_id: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  status: ModelDownloadStatus;
+  error: string | null;
+}
+
+export interface LocalSttStatus {
+  ok: boolean;
+  backend: LocalSttBackendKind;
+  message: string;
+  latency_ms: number | null;
+}
+
 export interface AppSettings {
   onboarding_completed: boolean;
   billing_tier: BillingTier;
@@ -224,6 +288,8 @@ export interface AppSettings {
   active_llm_provider_id: string | null;
   active_vision_provider_id: string | null;
   active_stt_engine: string;
+  vad: VadSettings;
+  local_stt: LocalSttSettings;
 }
 
 export interface ApiKeyStatus {

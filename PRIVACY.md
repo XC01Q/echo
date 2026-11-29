@@ -16,7 +16,11 @@ This document explains what data Echo AI captures, what is stored locally, what 
 Echo AI has **no intermediary backend server**—your desktop connects directly to the AI provider endpoints you configure (via `HTTPS`, or `http://localhost` / `127.0.0.1` / `[::1]` strictly for local loopback servers) using your own API keys:
 - **Google Gemini Live (`BidiGenerateContent`):** Streams 16 kHz mono PCM16 audio, optional JPEG screen frames, prompts, and Knowledge Base context to `generativelanguage.googleapis.com` (and optional Gemini Files API uploads with a 48-hour TTL).
 - **Cloud REST/SSE Providers (Gemini REST, OpenAI, Anthropic Claude, OpenRouter, Groq, DeepSeek, OpenAI-Compatible):** Transmit text prompts, conversation history, active Knowledge Base workspace context, and optional JPEG screen frames (when vision is enabled and triggered).
-- **Local Loopback Endpoints (Planned `v0.3.0`–`v0.4.0`):** When local STT or local LLM modes are enabled in future releases, data remains on your machine with zero external network traffic.
+- **Hybrid Mode (`ProcessingMode::Hybrid`, `v0.3.0`):**
+  - **Raw audio stays 100% local:** Audio is segmented on-device by `SpeechSegmenter` and transcribed locally by `whisper-server` (strictly validated to loopback `localhost` / `127.0.0.1` / `[::1]`) or `whisper-cli`. Zero raw audio is ever uploaded to any cloud LLM (`audio_seconds_sent == 0`).
+  - **Screen images are off by default:** `local_stt.hybrid_send_images` defaults to `false` (`image_frames_sent == 0`).
+  - **Important Cloud Text Disclosure:** Local STT keeps **raw audio** on your machine, **not** your text queries. Once speech is transcribed to text, sanitized transcript text and the bounded rolling conversation context (`context_window_turns`) are still sent to your configured Cloud LLM provider (unless you use `LiveTranscription` mode, which makes zero LLM calls, or wait for `v0.4.0` Offline Mode with a local LLM). Do not send confidential or PII-heavy conversations to free-tier or untrusted cloud text APIs.
+- **Fully Offline Mode (Planned `v0.4.0`):** When local LLM inference (`Ollama`, `LM Studio`, `llama.cpp`) is integrated in `v0.4.0`, both audio and text reasoning will remain on your machine with zero external network traffic.
 
 ---
 

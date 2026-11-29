@@ -14,7 +14,7 @@
 
 ---
 
-## `v0.2.0` — Universal AI Provider Engine *(Milestone 1)*
+## `v0.2.0` — Universal AI Provider Engine *(Completed — Milestone 1)*
 - **Provider Abstraction (`echo-core::provider` + `crates/ai-providers`):**
   - Unified `AiProvider`, `TextGenerationProvider`, `VisionProvider`, `RealtimeAudioProvider`, `SpeechToTextProvider`, and `ModelDiscovery` traits
   - Backward-compatible Google Gemini Live (`BidiGenerateContent`) + Gemini REST adapter (`GeminiProviderAdapter`)
@@ -28,11 +28,16 @@
 
 ---
 
-## `v0.3.0` — Hybrid Intelligence *(Planned)*
-- **Local Speech-to-Text (`Whisper.cpp`):** Opt-in local audio transcription stage so raw audio never needs to leave the device
-- **Voice Activity Detection (Silero / Rust VAD):** Local speech segmentation and silence suppression before transcription or cloud reasoning
-- **Hybrid Routing:** Pair local STT with any configured cloud reasoning provider (`ProcessingMode::Hybrid`)
-- **Linux Runtime Verification:** Interactive verification and polish on Arch Linux GNOME Wayland (`audio-linux` PipeWire, XDG Portal ScreenCast `restore_token`, GNOME Keyring)
+## `v0.3.0` — Hybrid Intelligence *(Implemented — Milestone 2)*
+- **Local Speech-to-Text (`crates/local-stt`):**
+  - Optional local Whisper STT via loopback `whisper-server` (`http://127.0.0.1:8178/inference`) or `whisper-cli` subprocess (`WhisperServerStt` and `WhisperCliStt`)
+  - Official `ggerganov/whisper.cpp` GGML `.bin` catalog (`ggml-tiny-q5_1` through `ggml-large-v3-q5_0`), resumable HTTPS HuggingFace downloads, SHA-256 verification, and safe manual `.bin` import (`LocalModelsView`)
+  - `whisper_in_process` remains **planned/unsupported** in `v0.3.0` (returns an explicit configuration error)
+- **Pure-Rust Two-Stage VAD (`SpeechSegmenter`):** Adaptive RMS noise-floor tracking + Zero-Crossing Rate (ZCR) speech gate with bounded pre-roll, hangover silence, post-roll, and `max_utterance_ms` capping
+- **Hybrid Orchestration (`HybridSessionManager`):**
+  - Multilingual (`EN` / `UK` / `RU`) `QuestionDetector` + debounced, deduplicated `ConversationContextManager`
+  - Privacy-preserving routing (`ProcessingMode::Hybrid`): raw audio stays 100% on-device (`audio_seconds_sent == 0`); only sanitized text transcripts and bounded conversation context are sent to the configured text LLM (`hybrid_send_images` disabled by default). Verified with offline mock loopback `whisper-server` integration tests (`tests/mock-server/tests/hybrid_pipeline_tests.rs`); live use requires user-installed `whisper-server` or `whisper-cli` plus a downloaded GGML `.bin` model
+- **Persistence (`v3_hybrid_stt`):** Transactional SQLite migration adding `local_models` alongside `VadSettings` and `LocalSttSettings`
 
 ---
 

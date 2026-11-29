@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpen,
   Cpu,
+  HardDrive,
   History,
   Layers,
   LayoutDashboard,
@@ -33,6 +34,7 @@ import { DashboardView } from './views/DashboardView';
 import { LiveSessionView, type LiveTurnItem } from './views/LiveSessionView';
 import { HistoryView } from './views/HistoryView';
 import { KnowledgeBaseView } from './views/KnowledgeBaseView';
+import { LocalModelsView } from './views/LocalModelsView';
 import { ModelsView } from './views/ModelsView';
 import { ProvidersView } from './views/ProvidersView';
 import { UsageView } from './views/UsageView';
@@ -45,6 +47,7 @@ type NavTab =
   | 'history'
   | 'knowledge'
   | 'models'
+  | 'local_models'
   | 'providers'
   | 'usage'
   | 'settings'
@@ -332,6 +335,7 @@ export const App: React.FC = () => {
     { id: 'history', label: t.nav.history, icon: <History className="w-4 h-4" /> },
     { id: 'knowledge', label: t.nav.knowledge, icon: <BookOpen className="w-4 h-4" /> },
     { id: 'models', label: t.nav.models, icon: <Cpu className="w-4 h-4" /> },
+    { id: 'local_models', label: t.nav.localModels, icon: <HardDrive className="w-4 h-4" /> },
     { id: 'providers', label: t.nav.providers, icon: <Plug className="w-4 h-4" /> },
     { id: 'usage', label: t.nav.usage, icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'settings', label: t.nav.settings, icon: <SettingsIcon className="w-4 h-4" /> },
@@ -454,6 +458,13 @@ export const App: React.FC = () => {
           <ModelsView
             settings={settings}
             models={models}
+            t={t}
+            onUpdateSettings={handleUpdateSettings}
+          />
+        )}
+        {activeTab === 'local_models' && (
+          <LocalModelsView
+            settings={settings}
             t={t}
             onUpdateSettings={handleUpdateSettings}
           />
