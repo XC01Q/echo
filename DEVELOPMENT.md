@@ -79,7 +79,7 @@ cargo test -p session-manager
 npm.cmd run build
 npx.cmd tauri build --bundles nsis
 ```
-Output installer: `target/release/bundle/nsis/Echo AI_0.1.1_x64-setup.exe`.
+Output installer: `target/release/bundle/nsis/Echo AI_0.2.0_x64-setup.exe`.
 
 ### Linux x86_64 (AppImage)
 `NO_STRIP=true` is required because `linuxdeploy` expects debug symbols during AppImage bundling (see `Cargo.toml` `[profile.release]`):
