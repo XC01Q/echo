@@ -1,6 +1,6 @@
 use crate::http::{
-    SseParser, build_http_client, classify_http_status, classify_reqwest_error,
-    redact_provider_text, retry_after_from_headers, unix_timestamp_now,
+    SseParser, build_http_client, build_loopback_http_client, classify_http_status,
+    classify_reqwest_error, redact_provider_text, retry_after_from_headers, unix_timestamp_now,
 };
 use async_trait::async_trait;
 use echo_core::{
@@ -8,11 +8,12 @@ use echo_core::{
     ProviderCapabilities, ProviderConfig, ProviderError, ProviderHealth, ProviderHealthStatus,
     ProviderKind, Result, StreamingResponse, TextGenerationOutput, TextGenerationProvider,
     TextGenerationRequest, UsageMetadata, VisionProvider, validate_provider_base_url,
+    validate_strict_offline_provider,
 };
 use futures_util::StreamExt;
 use gemini_client::SecretString;
-use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -31,6 +32,7 @@ const OPENROUTER_TITLE: &str = "Echo AI";
 pub struct OpenAiCompatibleProvider {
     config: ProviderConfig,
     base_url: String,
+    root_url: String,
     api_key: Option<SecretString>,
     http: Client,
 }
@@ -47,6 +49,17 @@ impl OpenAiCompatibleProvider {
             ))
         })?;
         let parsed = validate_provider_base_url(raw_url, config.kind)?;
+        Self::finish_init(config, parsed, api_key)
+    }
+
+    /// Strict Offline constructor: rejects any non-local `ProviderKind` and any non-loopback URL,
+    /// and disables all HTTP proxies (`no_proxy()`).
+    pub fn new_strict_offline(
+        config: ProviderConfig,
+        api_key: Option<SecretString>,
+    ) -> Result<Self> {
+        Self::validate_kind(config.kind)?;
+        let parsed = validate_strict_offline_provider(&config)?;
         Self::finish_init(config, parsed, api_key)
     }
 
@@ -92,16 +105,23 @@ impl OpenAiCompatibleProvider {
         }
 
         let mut base_url = parsed_url.as_str().trim_end_matches('/').to_string();
-        if config.kind == ProviderKind::Ollama
-            && (parsed_url.path().is_empty() || parsed_url.path() == "/")
-        {
+        if config.kind.is_local() && (parsed_url.path().is_empty() || parsed_url.path() == "/") {
             base_url.push_str("/v1");
         }
+        let root_url = base_url
+            .strip_suffix("/v1")
+            .unwrap_or(&base_url)
+            .to_string();
 
-        let http = build_http_client(config.timeout_secs)?;
+        let http = if config.kind.is_local() {
+            build_loopback_http_client(config.timeout_secs, 5_000)?
+        } else {
+            build_http_client(config.timeout_secs)?
+        };
         Ok(Self {
             config,
             base_url,
+            root_url,
             api_key: normalized_key,
             http,
         })
@@ -215,6 +235,225 @@ impl OpenAiCompatibleProvider {
             }
         }
     }
+
+    fn build_ollama_chat_request(
+        &self,
+        request: &TextGenerationRequest,
+        stream: bool,
+    ) -> Result<OllamaChatRequest> {
+        let model = self.resolve_model(&request.model)?;
+        let mut messages = Vec::new();
+        if let Some(ref sys) = request.system_instruction {
+            let trimmed = sys.trim();
+            if !trimmed.is_empty() {
+                messages.push(OllamaChatMessage {
+                    role: "system".to_string(),
+                    content: trimmed.to_string(),
+                    images: Vec::new(),
+                });
+            }
+        }
+        for msg in &request.messages {
+            let role = match msg.role {
+                ChatRole::System => "system",
+                ChatRole::User => "user",
+                ChatRole::Assistant => "assistant",
+            }
+            .to_string();
+            let mut text_parts = Vec::new();
+            let mut images = Vec::new();
+            for part in &msg.parts {
+                match part {
+                    ChatPart::Text(t) => text_parts.push(t.as_str()),
+                    ChatPart::ImageBase64 { data, .. } => images.push(data.clone()),
+                }
+            }
+            messages.push(OllamaChatMessage {
+                role,
+                content: text_parts.join("\n"),
+                images,
+            });
+        }
+        let temperature = request.temperature.or(self.config.temperature);
+        let num_predict = request.max_output_tokens.or(self.config.max_output_tokens);
+        let options = if temperature.is_some() || num_predict.is_some() {
+            Some(OllamaChatOptions {
+                temperature,
+                num_predict,
+            })
+        } else {
+            None
+        };
+        Ok(OllamaChatRequest {
+            model,
+            messages,
+            stream,
+            options,
+        })
+    }
+
+    async fn generate_ollama_native(
+        &self,
+        request: &TextGenerationRequest,
+        cancel: CancellationToken,
+    ) -> Result<TextGenerationOutput> {
+        let payload = self.build_ollama_chat_request(request, false)?;
+        let url = format!("{}/api/chat", self.root_url);
+        let headers = self.build_headers(true)?;
+        let send_fut = self.http.post(&url).headers(headers).json(&payload).send();
+        let resp = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+            res = send_fut => res.map_err(|e| classify_reqwest_error(&e, self.secret_hint()))?,
+        };
+        let status = resp.status();
+        let retry_after = retry_after_from_headers(resp.headers()).map(str::to_string);
+        let body_text = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+            res = resp.text() => res.map_err(|e| classify_reqwest_error(&e, self.secret_hint()))?,
+        };
+        if !status.is_success() {
+            return Err(classify_http_status(
+                status,
+                &body_text,
+                self.secret_hint(),
+                retry_after.as_deref(),
+            )
+            .into());
+        }
+        let parsed: OllamaChatStreamChunk = serde_json::from_str(&body_text).map_err(|e| {
+            ProviderError::Protocol(format!(
+                "Failed to parse Ollama /api/chat response: {}",
+                redact_provider_text(&e.to_string(), self.secret_hint())
+            ))
+        })?;
+        let usage = ollama_usage_from_chunk(&parsed);
+        let full_text = parsed.message.map(|m| m.content).unwrap_or_default();
+        Ok(TextGenerationOutput { full_text, usage })
+    }
+
+    async fn stream_ollama_native(
+        &self,
+        request: &TextGenerationRequest,
+        delta_tx: mpsc::Sender<StreamingResponse>,
+        cancel: CancellationToken,
+    ) -> Result<TextGenerationOutput> {
+        let payload = self.build_ollama_chat_request(request, true)?;
+        let url = format!("{}/api/chat", self.root_url);
+        let headers = self.build_headers(true)?;
+        let send_fut = self.http.post(&url).headers(headers).json(&payload).send();
+        let resp = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+            res = send_fut => res.map_err(|e| classify_reqwest_error(&e, self.secret_hint()))?,
+        };
+        let status = resp.status();
+        let retry_after = retry_after_from_headers(resp.headers()).map(str::to_string);
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(classify_http_status(
+                status,
+                &body,
+                self.secret_hint(),
+                retry_after.as_deref(),
+            )
+            .into());
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut line_buf = String::new();
+        let mut full_text = String::new();
+        let mut final_usage: Option<UsageMetadata> = None;
+
+        while let Some(item) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled.into()),
+            item = stream.next() => item,
+        } {
+            let bytes = item.map_err(|e| classify_reqwest_error(&e, self.secret_hint()))?;
+            line_buf.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(nl) = line_buf.find('\n') {
+                let line = line_buf[..nl].trim().to_string();
+                line_buf.drain(..=nl);
+                if process_ollama_ndjson_line(&line, &mut full_text, &mut final_usage, &delta_tx)
+                    .await
+                {
+                    return Ok(TextGenerationOutput {
+                        full_text,
+                        usage: final_usage,
+                    });
+                }
+            }
+        }
+
+        let rem = line_buf.trim();
+        if !rem.is_empty() {
+            let _ =
+                process_ollama_ndjson_line(rem, &mut full_text, &mut final_usage, &delta_tx).await;
+        }
+
+        Ok(TextGenerationOutput {
+            full_text,
+            usage: final_usage,
+        })
+    }
+}
+
+fn ollama_usage_from_chunk(chunk: &OllamaChatStreamChunk) -> Option<UsageMetadata> {
+    if chunk.prompt_eval_count.is_none() && chunk.eval_count.is_none() {
+        return None;
+    }
+    let prompt_tokens = chunk.prompt_eval_count.unwrap_or(0);
+    let response_tokens = chunk.eval_count.unwrap_or(0);
+    Some(UsageMetadata {
+        prompt_tokens,
+        response_tokens,
+        total_tokens: prompt_tokens.saturating_add(response_tokens),
+        estimated_cost_usd: None,
+        is_local_estimate: true,
+    })
+}
+
+async fn process_ollama_ndjson_line(
+    line: &str,
+    full_text: &mut String,
+    final_usage: &mut Option<UsageMetadata>,
+    delta_tx: &mpsc::Sender<StreamingResponse>,
+) -> bool {
+    if line.is_empty() {
+        return false;
+    }
+    let Ok(chunk) = serde_json::from_str::<OllamaChatStreamChunk>(line) else {
+        return false;
+    };
+    let delta = chunk
+        .message
+        .as_ref()
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    if !delta.is_empty() {
+        full_text.push_str(&delta);
+    }
+    let usage = ollama_usage_from_chunk(&chunk);
+    if let Some(ref u) = usage {
+        *final_usage = Some(u.clone());
+    }
+    let finish_reason = if chunk.done {
+        chunk.done_reason.or_else(|| Some("stop".to_string()))
+    } else {
+        None
+    };
+    if !delta.is_empty() || usage.is_some() || finish_reason.is_some() {
+        let _ = delta_tx
+            .send(StreamingResponse {
+                delta,
+                usage,
+                finish_reason,
+            })
+            .await;
+    }
+    chunk.done
 }
 
 fn convert_chat_message(
@@ -405,6 +644,74 @@ struct OpenAiStreamDelta {
     content: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct OllamaTagsResponse {
+    #[serde(default)]
+    models: Vec<OllamaTagModel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTagModel {
+    name: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    details: Option<OllamaTagDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTagDetails {
+    #[serde(default)]
+    parameter_size: Option<String>,
+    #[serde(default)]
+    quantization_level: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct OllamaChatRequest {
+    model: String,
+    messages: Vec<OllamaChatMessage>,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<OllamaChatOptions>,
+}
+
+#[derive(Debug, Serialize)]
+struct OllamaChatMessage {
+    role: String,
+    content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    images: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct OllamaChatOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    num_predict: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaChatStreamChunk {
+    #[serde(default)]
+    message: Option<OllamaChatChunkMessage>,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    done_reason: Option<String>,
+    #[serde(default)]
+    prompt_eval_count: Option<u64>,
+    #[serde(default)]
+    eval_count: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaChatChunkMessage {
+    #[serde(default)]
+    content: String,
+}
+
 fn extract_response_text(value: Option<serde_json::Value>) -> String {
     match value {
         Some(serde_json::Value::String(s)) => s,
@@ -437,9 +744,97 @@ impl AiProvider for OpenAiCompatibleProvider {
 
     async fn health_check(&self) -> Result<ProviderHealth> {
         let start = Instant::now();
-        let url = format!("{}/models", self.base_url);
         let headers = self.build_headers(false)?;
 
+        if self.config.kind == ProviderKind::Ollama {
+            let tags_url = format!("{}/api/tags", self.root_url);
+            let resp = self
+                .http
+                .get(&tags_url)
+                .headers(headers.clone())
+                .send()
+                .await
+                .map_err(|e| classify_reqwest_error(&e, self.secret_hint()))?;
+            let status = resp.status();
+            if status.is_success() {
+                let tags: OllamaTagsResponse = resp
+                    .json()
+                    .await
+                    .unwrap_or(OllamaTagsResponse { models: Vec::new() });
+                let latency_ms = start.elapsed().as_millis() as u64;
+                return Ok(ProviderHealth {
+                    provider_id: self.config.id.clone(),
+                    status: ProviderHealthStatus::Healthy,
+                    latency_ms: Some(latency_ms),
+                    message: format!(
+                        "Connected ({} ms, {} local model(s))",
+                        latency_ms,
+                        tags.models.len()
+                    ),
+                    checked_at: unix_timestamp_now(),
+                });
+            }
+            if status != StatusCode::NOT_FOUND {
+                let retry_after = retry_after_from_headers(resp.headers()).map(str::to_string);
+                let body = resp.text().await.unwrap_or_default();
+                return Err(classify_http_status(
+                    status,
+                    &body,
+                    self.secret_hint(),
+                    retry_after.as_deref(),
+                )
+                .into());
+            }
+        } else if self.config.kind == ProviderKind::LlamaCppServer {
+            let health_url = format!("{}/health", self.root_url);
+            let resp = self
+                .http
+                .get(&health_url)
+                .headers(headers.clone())
+                .send()
+                .await
+                .map_err(|e| classify_reqwest_error(&e, self.secret_hint()))?;
+            let status = resp.status();
+            if status == StatusCode::OK {
+                let latency_ms = start.elapsed().as_millis() as u64;
+                return Ok(ProviderHealth {
+                    provider_id: self.config.id.clone(),
+                    status: ProviderHealthStatus::Healthy,
+                    latency_ms: Some(latency_ms),
+                    message: format!("llama.cpp server ready ({latency_ms} ms)"),
+                    checked_at: unix_timestamp_now(),
+                });
+            }
+            if status == StatusCode::SERVICE_UNAVAILABLE {
+                let latency_ms = start.elapsed().as_millis() as u64;
+                let body = resp.text().await.unwrap_or_default();
+                let clean = redact_provider_text(body.trim(), self.secret_hint());
+                return Ok(ProviderHealth {
+                    provider_id: self.config.id.clone(),
+                    status: ProviderHealthStatus::Degraded,
+                    latency_ms: Some(latency_ms),
+                    message: if clean.is_empty() {
+                        "llama.cpp server is loading model (HTTP 503)...".to_string()
+                    } else {
+                        format!("llama.cpp loading: {clean}")
+                    },
+                    checked_at: unix_timestamp_now(),
+                });
+            }
+            if status != StatusCode::NOT_FOUND {
+                let retry_after = retry_after_from_headers(resp.headers()).map(str::to_string);
+                let body = resp.text().await.unwrap_or_default();
+                return Err(classify_http_status(
+                    status,
+                    &body,
+                    self.secret_hint(),
+                    retry_after.as_deref(),
+                )
+                .into());
+            }
+        }
+
+        let url = format!("{}/models", self.base_url);
         let resp = self
             .http
             .get(&url)
@@ -475,9 +870,69 @@ impl AiProvider for OpenAiCompatibleProvider {
 #[async_trait]
 impl ModelDiscovery for OpenAiCompatibleProvider {
     async fn list_models(&self) -> Result<Vec<DiscoveredModel>> {
-        let url = format!("{}/models", self.base_url);
         let headers = self.build_headers(false)?;
 
+        if self.config.kind == ProviderKind::Ollama {
+            let tags_url = format!("{}/api/tags", self.root_url);
+            let resp = self
+                .http
+                .get(&tags_url)
+                .headers(headers.clone())
+                .send()
+                .await
+                .map_err(|e| classify_reqwest_error(&e, self.secret_hint()))?;
+            let status = resp.status();
+            if status.is_success() {
+                let parsed: OllamaTagsResponse = resp.json().await.map_err(|e| {
+                    ProviderError::Protocol(format!(
+                        "Failed to parse Ollama /api/tags response: {}",
+                        redact_provider_text(&e.to_string(), self.secret_hint())
+                    ))
+                })?;
+                let caps = self.capabilities();
+                let models = parsed
+                    .models
+                    .into_iter()
+                    .map(|m| {
+                        let mut notes_parts = Vec::new();
+                        if let Some(ref d) = m.details {
+                            if let Some(ref p) = d.parameter_size {
+                                notes_parts.push(p.clone());
+                            }
+                            if let Some(ref q) = d.quantization_level {
+                                notes_parts.push(q.clone());
+                            }
+                        }
+                        if let Some(sz) = m.size {
+                            notes_parts.push(format!("{:.1} GB", sz as f64 / 1_073_741_824.0));
+                        }
+                        DiscoveredModel {
+                            display_name: m.name.clone(),
+                            id: m.name,
+                            provider_id: self.config.id.clone(),
+                            capabilities: caps.clone(),
+                            pricing_tier: PricingTier::LocalFree,
+                            deprecated: false,
+                            notes: notes_parts.join(" • "),
+                        }
+                    })
+                    .collect();
+                return Ok(models);
+            }
+            if status != StatusCode::NOT_FOUND {
+                let retry_after = retry_after_from_headers(resp.headers()).map(str::to_string);
+                let body = resp.text().await.unwrap_or_default();
+                return Err(classify_http_status(
+                    status,
+                    &body,
+                    self.secret_hint(),
+                    retry_after.as_deref(),
+                )
+                .into());
+            }
+        }
+
+        let url = format!("{}/models", self.base_url);
         let resp = self
             .http
             .get(&url)
@@ -567,6 +1022,9 @@ impl TextGenerationProvider for OpenAiCompatibleProvider {
         };
 
         let status = resp.status();
+        if status == StatusCode::NOT_FOUND && self.config.kind == ProviderKind::Ollama {
+            return self.generate_ollama_native(&request, cancel).await;
+        }
         let retry_after = retry_after_from_headers(resp.headers()).map(str::to_string);
         let body_text = tokio::select! {
             biased;
@@ -625,6 +1083,9 @@ impl TextGenerationProvider for OpenAiCompatibleProvider {
         };
 
         let status = resp.status();
+        if status == StatusCode::NOT_FOUND && self.config.kind == ProviderKind::Ollama {
+            return self.stream_ollama_native(&request, delta_tx, cancel).await;
+        }
         let retry_after = retry_after_from_headers(resp.headers()).map(str::to_string);
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();

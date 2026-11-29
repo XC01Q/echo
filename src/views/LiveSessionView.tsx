@@ -86,6 +86,7 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
   const canSendImages = canSendImagesInCurrentMode(settings, activeVisionProvider);
   const hybridImageGated =
     settings.processing_mode === 'hybrid' && !settings.local_stt.hybrid_send_images;
+  const offlineMode = settings.processing_mode === 'offline';
   const nativeAudioSupported = canProviderUseNativeAudio(activeLlmProvider);
   const sttEngineLabel =
     settings.active_stt_engine === 'whisper_server'
@@ -94,8 +95,10 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
         ? t.providers.sttWhisperCli
         : t.providers.sttGeminiLive;
   const privacyBadge =
-    settings.processing_mode === 'offline'
-      ? t.providers.privacyOfflineBadge
+    offlineMode
+      ? settings.offline_settings.strict_offline
+        ? t.providers.privacyOfflineBadge
+        : t.providers.offlineLocalBadge
       : settings.processing_mode === 'hybrid'
         ? t.providers.privacyHybridBadge
         : t.providers.privacyCloudBadge;
@@ -199,11 +202,13 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
             }
             disabled={!canSendImages}
             title={
-              hybridImageGated
-                ? t.providers.hybridImageGatedHint
-                : !visionSupported
-                  ? t.providers.visionDisabledHint
-                  : undefined
+              offlineMode
+                ? t.providers.offlineVisionDisabledHint
+                : hybridImageGated
+                  ? t.providers.hybridImageGatedHint
+                  : !visionSupported
+                    ? t.providers.visionDisabledHint
+                    : undefined
             }
             className="px-3 py-2 rounded-lg echo-surface-elevated border text-sm flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
           >
@@ -224,13 +229,21 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs echo-text-muted">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-[var(--text-primary)]">
-              {settings.processing_mode === 'hybrid'
-                ? `${sttEngineLabel} (${settings.local_stt.model_id}) → ${activeLlmProvider ? `${activeLlmProvider.config.name} · ${activeLlmProvider.config.default_model}` : settings.text_model}`
+              {settings.processing_mode === 'hybrid' || offlineMode
+                ? `${sttEngineLabel} (${settings.local_stt.model_id}) → ${activeLlmProvider ? `${activeLlmProvider.config.name} · ${activeLlmProvider.config.default_model}` : settings.offline_settings.active_llm_model_id ?? settings.text_model}`
                 : activeLlmProvider
                   ? `${activeLlmProvider.config.name} · ${activeLlmProvider.config.default_model}`
                   : settings.live_model}
             </span>
-            <span className="px-2 py-0.5 rounded-full echo-surface-elevated border flex items-center gap-1">
+            <span
+              className={`px-2 py-0.5 rounded-full border flex items-center gap-1 ${
+                offlineMode
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : settings.processing_mode === 'hybrid'
+                    ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                    : 'echo-surface-elevated'
+              }`}
+            >
               <Shield className="w-3 h-3 text-emerald-400" />
               {privacyBadge}
             </span>
@@ -242,13 +255,19 @@ export const LiveSessionView: React.FC<LiveSessionViewProps> = ({
           </span>
         </div>
         {activeLlmProvider && <CapabilityBadges capabilities={activeLlmProvider.capabilities} t={t} />}
+        {offlineMode && (
+          <div className="text-xs text-emerald-300 flex items-center gap-1.5">
+            <Shield className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.providers.offlinePrivacyBanner}</span>
+          </div>
+        )}
         {hybridImageGated && (
           <div className="text-xs text-emerald-300 flex items-center gap-1.5">
             <Shield className="w-3.5 h-3.5 shrink-0" />
             <span>{t.providers.hybridImageGatedHint}</span>
           </div>
         )}
-        {!hybridImageGated && !visionSupported && (
+        {!offlineMode && !hybridImageGated && !visionSupported && (
           <div className="text-xs text-amber-300 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>{t.providers.visionDisabledHint}</span>

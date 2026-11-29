@@ -20,7 +20,9 @@ Echo AI has **no intermediary backend server**—your desktop connects directly 
   - **Raw audio stays 100% local:** Audio is segmented on-device by `SpeechSegmenter` and transcribed locally by `whisper-server` (strictly validated to loopback `localhost` / `127.0.0.1` / `[::1]`) or `whisper-cli`. Zero raw audio is ever uploaded to any cloud LLM (`audio_seconds_sent == 0`).
   - **Screen images are off by default:** `local_stt.hybrid_send_images` defaults to `false` (`image_frames_sent == 0`).
   - **Important Cloud Text Disclosure:** Local STT keeps **raw audio** on your machine, **not** your text queries. Once speech is transcribed to text, sanitized transcript text and the bounded rolling conversation context (`context_window_turns`) are still sent to your configured Cloud LLM provider (unless you use `LiveTranscription` mode, which makes zero LLM calls, or wait for `v0.4.0` Offline Mode with a local LLM). Do not send confidential or PII-heavy conversations to free-tier or untrusted cloud text APIs.
-- **Fully Offline Mode (Planned `v0.4.0`):** When local LLM inference (`Ollama`, `LM Studio`, `llama.cpp`) is integrated in `v0.4.0`, both audio and text reasoning will remain on your machine with zero external network traffic.
+- **Fully Offline Mode (`ProcessingMode::Offline`, `v0.4.0`):**
+  - **Zero External Network Calls:** When Strict Offline (`offline_settings.strict_offline = true`, default) is active, audio capture, `SpeechSegmenter` VAD, local Whisper STT, Knowledge Base context (`build_offline_workspace_summary`), and LLM inference (`Ollama`, `LM Studio`, `llama.cpp`) all stay strictly on loopback (`localhost` / `127.0.0.1` / `[::1]`) with system HTTP proxies bypassed (`.no_proxy()`).
+  - **Cloud & Remote Endpoints Blocked:** Cloud providers, non-loopback URLs, remote Knowledge Base file deletions, and remote screen-frame uploads are rejected in `ProcessingMode::Offline` (`audio_seconds_sent == 0`). Hardware/Vulkan probing (`sysinfo` + `ash`) inspects only local machine resources.
 
 ---
 

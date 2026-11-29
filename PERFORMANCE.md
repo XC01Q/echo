@@ -1,9 +1,12 @@
 # Echo AI — Performance Architecture & Benchmarks
 
-**Date:** `2026-11-25`
+**Updated:** `2026-11-30`
 
 ## 1. Architecture & Optimizations Implemented
-- **Zero Local Neural Networks:** No Whisper, Ollama, local embeddings, or GPU inference pipelines.
+- **Optional Local AI & Hardware-Aware Memory Budgeting (`crates/local-stt`, `crates/local-llm`):**
+  - Cloud mode performs zero local neural inference; Hybrid (`v0.3.0`) and Offline (`v0.4.0`) modes delegate Whisper STT and LLM inference to external loopback engines (`whisper-server`/`whisper-cli` and `Ollama`/`LM Studio`/`llama-server`) rather than bloating the Echo AI binary.
+  - `crates/local-llm/src/hardware.rs` probes CPU/RAM via `sysinfo` and runtime Vulkan devices via `ash` (`features = ["loaded"]`, zero Vulkan SDK build/runtime dependency) with AMD Radeon 780M / RDNA3 UMA detection.
+  - `check_offline_memory_budget` enforces `Whisper + LLM + KV cache <= 60%` of total RAM (`50%` in `Eco`) and `>= 4,096 MB` OS headroom across `Eco`, `Balanced`, `Performance`, and `Custom` presets.
 - **Audio Engine (`crates/audio-engine`):**
   - Scratch buffers (`Vec<f32>`, `Vec<i16>`) are reused across chunks inside `StreamingResampler` and capture loops to avoid hot-path allocations.
   - Multi-channel audio is downmixed directly to mono before resampling (`16000 Hz`, `i16` little-endian).

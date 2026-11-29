@@ -1,12 +1,12 @@
 # Third-Party Notices — Echo AI
 
-Echo AI (`v0.1.1`) is open-source software licensed under the **MIT License** (see [`LICENSE`](./LICENSE)).
+Echo AI (`v0.4.0`) is open-source software licensed under the **MIT License** (see [`LICENSE`](./LICENSE)).
 
 > **Copyright Holder Placeholder Note:** Echo AI's root `LICENSE` currently attributes copyright to `Echo AI Contributors`. Maintainers should update this placeholder only if designating a specific legal individual or organization prior to formal distribution.
 
 > **Independent Client & Trademark Disclaimer:** Echo AI is an independent open-source project and is **not** affiliated with, endorsed by, sponsored by, or officially connected to Google LLC. "Google", "Gemini", "Gemini Live API", and "Google AI Studio" are trademarks of Google LLC. Echo AI connects to the official public Gemini API using user-supplied API keys and does **not** distribute Gemini model weights or proprietary Google SDK binaries.
 
-This file provides copyright attributions, license identifiers, source-availability notices, and preserved third-party notices for all third-party libraries, fonts, icons, and embedded software used by Echo AI. Dependency inventories were generated directly from `cargo metadata --format-version 1`, `Cargo.lock`, `package-lock.json`, and installed packages in `node_modules/` on **2026-11-28**.
+This file provides copyright attributions, license identifiers, source-availability notices, and preserved third-party notices for all third-party libraries, fonts, icons, and embedded software used by Echo AI. Dependency inventories were generated directly from `cargo metadata --format-version 1`, `Cargo.lock`, `package-lock.json`, and installed packages in `node_modules/` (updated **2026-11-30** for `v0.4.0` additions).
 
 For the full compatibility analysis, license comparison (MIT vs. Apache-2.0 vs. GPL-3.0 vs. AGPL-3.0), and Google Gemini API Terms compliance review, see [`docs/LICENSE_AUDIT.md`](./docs/LICENSE_AUDIT.md).
 
@@ -74,6 +74,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+### 1.3 Local LLM Inference Runtimes (`llama.cpp` / `Ollama` — `v0.4.0` Offline Mode, User-Installed)
+
+Echo AI does **not** bundle or redistribute `llama.cpp`, `Ollama`, `LM Studio`, or GGUF model weights inside the application installer. When you opt into Offline Mode and install `llama.cpp` (`llama-server`) or `Ollama`, or download GGUF models, upstream licenses apply:
+- **`llama.cpp` (`llama-server`):** <https://github.com/ggml-org/llama.cpp> — `MIT` License (`Copyright (c) 2023-2024 The ggml authors`)
+- **`Ollama`:** <https://github.com/ollama/ollama> — `MIT` License (`Copyright (c) Ollama`)
+- **Curated GGUF Models:** Subject to each model's upstream license (`Apache-2.0`, `MIT`, `Gemma Terms of Use`, `Qwen Research License`, `Llama 3.1/3.2 Community License`), surfaced directly in the UI via `LocalLlmModelEntry.license`.
 
 ---
 
@@ -354,12 +361,13 @@ DEALINGS IN THE SOFTWARE.
 
 ## 5. Rust Third-Party Dependencies
 
-Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-party crate entries** (571 unique crates; 352 active on `x86_64-pc-windows-msvc`, 505 active on `x86_64-unknown-linux-gnu`). Where crates are multi-licensed with `OR` (e.g., `MIT OR Apache-2.0`, `MIT OR Apache-2.0 OR LGPL-2.1-or-later`), Echo AI elects the **MIT** (or permissive) option.
+Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **677 third-party crate entries** (including `v0.4.0` additions `ash`, `sysinfo`, `ntapi`, `objc2-io-kit`, `objc2-open-directory`). Where crates are multi-licensed with `OR` (e.g., `MIT OR Apache-2.0`, `MIT OR Apache-2.0 OR LGPL-2.1-or-later`), Echo AI elects the **MIT** (or permissive) option.
 
-### 5.1 Direct Rust Dependencies (29 crates)
+### 5.1 Direct Rust Dependencies (31 crates)
 
 | Crate | Version | Kind | License (SPDX) | Repository |
 | :--- | :--- | :--- | :--- | :--- |
+| `ash` | `0.38.0+1.3.281` | direct | `MIT OR Apache-2.0` | https://github.com/ash-rs/ash |
 | `async-trait` | `0.1.92` | direct | `MIT OR Apache-2.0` | https://github.com/dtolnay/async-trait |
 | `base64` | `0.22.1` | direct | `MIT OR Apache-2.0` | https://github.com/marshallpierce/rust-base64 |
 | `futures-util` | `0.3.34` | direct | `MIT OR Apache-2.0` | https://github.com/rust-lang/futures-rs |
@@ -372,6 +380,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `rustls` | `0.23.46` | direct | `Apache-2.0 OR ISC OR MIT` | https://github.com/rustls/rustls |
 | `serde` | `1.0.229` | direct | `MIT OR Apache-2.0` | https://github.com/serde-rs/serde |
 | `serde_json` | `1.0.154` | direct | `MIT OR Apache-2.0` | https://github.com/serde-rs/json |
+| `sysinfo` | `0.40.4` | direct | `MIT` | https://github.com/GuillaumeGomez/sysinfo |
 | `tauri` | `2.12.7` | direct | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/tauri |
 | `tauri-build` | `2.7.6` | direct-build | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/tauri |
 | `tauri-plugin-global-shortcut` | `2.4.1` | direct | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/plugins-workspace |
@@ -390,10 +399,10 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `xcap` | `0.9.10` | direct | `Apache-2.0` | https://github.com/nashaofu/xcap |
 | `zip` | `9.9.0` | direct | `MIT OR Apache-2.0` | https://github.com/zip-rs/zip2 |
 
-### 5.2 Complete Rust Third-Party Inventory — Direct & Transitive (672 entries)
+### 5.2 Complete Rust Third-Party Inventory — Direct & Transitive (677 entries)
 
 <details>
-<summary>Expand complete table of all 672 Rust third-party crate entries in Cargo.lock</summary>
+<summary>Expand complete table of all 677 Rust third-party crate entries in Cargo.lock</summary>
 
 | Crate | Version | Scope | License (SPDX) | Repository |
 | :--- | :--- | :--- | :--- | :--- |
@@ -407,6 +416,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `anstyle` | `1.0.14` | build | `MIT OR Apache-2.0` | https://github.com/rust-cli/anstyle |
 | `anyhow` | `1.0.105` | runtime | `MIT OR Apache-2.0` | https://github.com/dtolnay/anyhow |
 | `arbitrary` | `1.5.0` | runtime | `MIT OR Apache-2.0` | https://github.com/rust-fuzz/arbitrary/ |
+| `ash` | `0.38.0+1.3.281` | runtime | `MIT OR Apache-2.0` | https://github.com/ash-rs/ash |
 | `ashpd` | `0.14.3` | runtime | `MIT` | https://github.com/bilelmoussaoui/ashpd |
 | `async-broadcast` | `0.7.2` | runtime | `MIT OR Apache-2.0` | https://github.com/smol-rs/async-broadcast |
 | `async-channel` | `2.5.0` | runtime | `Apache-2.0 OR MIT` | https://github.com/smol-rs/async-channel |
@@ -693,6 +703,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `nix` | `0.32.0` | runtime | `MIT` | https://github.com/nix-rust/nix |
 | `nom` | `7.1.3` | build | `MIT` | https://github.com/Geal/nom |
 | `nom` | `8.0.0` | runtime | `MIT` | https://github.com/rust-bakery/nom |
+| `ntapi` | `0.4.3` | runtime | `Apache-2.0 OR MIT` | https://github.com/MSxDOS/ntapi |
 | `nu-ansi-term` | `0.50.3` | runtime | `MIT` | https://github.com/nushell/nu-ansi-term |
 | `num` | `0.4.3` | runtime | `MIT OR Apache-2.0` | https://github.com/rust-num/num |
 | `num_enum` | `0.7.6` | runtime | `BSD-3-Clause OR MIT OR Apache-2.0` | https://github.com/illicitonion/num_enum |
@@ -721,7 +732,9 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `objc2-encode` | `4.1.0` | runtime | `MIT` | https://github.com/madsmtm/objc2 |
 | `objc2-exception-helper` | `0.1.1` | runtime | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
 | `objc2-foundation` | `0.3.2` | runtime | `MIT` | https://github.com/madsmtm/objc2 |
+| `objc2-io-kit` | `0.3.2` | runtime | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
 | `objc2-io-surface` | `0.3.2` | runtime | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
+| `objc2-open-directory` | `0.3.2` | runtime | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
 | `objc2-quartz-core` | `0.3.2` | runtime | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
 | `objc2-ui-kit` | `0.3.2` | runtime | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
 | `objc2-user-notifications` | `0.3.2` | runtime | `Zlib OR Apache-2.0 OR MIT` | https://github.com/madsmtm/objc2 |
@@ -867,6 +880,7 @@ Summary from `cargo metadata --format-version 1` & `Cargo.lock`: **672 third-par
 | `syn` | `3.0.10` | runtime | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn |
 | `sync_wrapper` | `1.0.2` | runtime | `Apache-2.0` | https://github.com/Actyx/sync_wrapper |
 | `synstructure` | `0.14.0` | runtime | `MIT` | https://github.com/mystor/synstructure |
+| `sysinfo` | `0.40.4` | direct | `MIT` | https://github.com/GuillaumeGomez/sysinfo |
 | `system-configuration` | `0.7.0` | runtime | `MIT OR Apache-2.0` | https://github.com/mullvad/system-configuration-rs |
 | `system-configuration-sys` | `0.6.0` | runtime | `MIT OR Apache-2.0` | https://github.com/mullvad/system-configuration-rs |
 | `system-deps` | `6.2.2` | build | `MIT OR Apache-2.0` | https://github.com/gdesmott/system-deps |

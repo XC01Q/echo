@@ -273,6 +273,7 @@ impl WhisperServerStt {
         let timeout = Duration::from_secs(config.timeout_secs.clamp(5, 300));
 
         let client = Client::builder()
+            .no_proxy()
             .redirect(redirect::Policy::none())
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(timeout)

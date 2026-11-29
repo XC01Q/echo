@@ -28,7 +28,7 @@
 
 ---
 
-## `v0.3.0` — Hybrid Intelligence *(Implemented — Milestone 2)*
+## `v0.3.0` — Hybrid Intelligence *(Completed — Milestone 2)*
 - **Local Speech-to-Text (`crates/local-stt`):**
   - Optional local Whisper STT via loopback `whisper-server` (`http://127.0.0.1:8178/inference`) or `whisper-cli` subprocess (`WhisperServerStt` and `WhisperCliStt`)
   - Official `ggerganov/whisper.cpp` GGML `.bin` catalog (`ggml-tiny-q5_1` through `ggml-large-v3-q5_0`), resumable HTTPS HuggingFace downloads, SHA-256 verification, and safe manual `.bin` import (`LocalModelsView`)
@@ -41,11 +41,11 @@
 
 ---
 
-## `v0.4.0` — Fully Offline AI *(Planned)*
-- **Local LLM Inference Engines:** First-class runtime integration for **Ollama**, **LM Studio**, and **llama.cpp** (`ProcessingMode::Offline`)
-- **GPU Acceleration:** Vulkan acceleration targeting **AMD Radeon 780M** and cross-vendor GPU backends
-- **Built-In Model Manager:** Local model download, checksum verification, quantization selection, and disk-space management
-- **Offline Knowledge Base:** Local embeddings and retrieval with zero external network calls
+## `v0.4.0` — Fully Offline AI *(Implemented — Milestone 3)*
+- **Local LLM Inference Engines:** First-class loopback integration for **Ollama** (`/api/tags` + SSE/NDJSON), **LM Studio** (`/v1/models` + SSE), and **`llama.cpp`** (`llama-server` `/health` + `/v1/models` + SSE) with `detect_local_llm_engines` auto-discovery and `ProcessingMode::Offline` strict zero-external-network enforcement
+- **Hardware & GPU Acceleration (`crates/local-llm`):** Runtime `sysinfo` + `ash` (`features = ["loaded"]`) Vulkan probing targeting **AMD Radeon 780M** / RDNA3 UMA APUs and discrete GPUs, enforcing `Whisper + LLM + KV <= 60%` RAM (`50%` in `Eco`) and `>= 4 GB` OS headroom
+- **Built-In GGUF Model Manager:** Curated 7-model GGUF (`Q4_K_M`, `1.5B`–`8B`) catalog with verified HuggingFace Git-LFS `sha256` digests, disk-space pre-checks, resumable downloads, and `b"GGUF"` magic-header import validation
+- **Offline Knowledge Base & Persistence:** Local `build_offline_workspace_summary` retrieval with zero external network calls, plus transactional `v4_offline_ai` SQLite migration (`local_models.metadata_json`)
 
 ---
 

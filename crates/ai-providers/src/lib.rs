@@ -1,11 +1,13 @@
 pub mod anthropic;
 pub mod gemini;
 pub mod http;
+pub mod local_detect;
 pub mod openai_compat;
 
 pub use anthropic::AnthropicProvider;
 pub use gemini::GeminiProviderAdapter;
 pub use gemini_client::SecretString;
+pub use local_detect::{detect_local_llm_engines, detect_local_llm_engines_at};
 pub use openai_compat::OpenAiCompatibleProvider;
 
 use echo_core::{
@@ -74,6 +76,28 @@ pub fn build_provider_bundle(
             })
         }
     }
+}
+
+/// Construct a Strict Offline `ProviderBundle`: rejects any non-local `ProviderKind`
+/// (e.g., Gemini/OpenAI/Anthropic/OpenAiCompatible) and any non-loopback URL, and disables HTTP proxies.
+pub fn build_strict_offline_provider_bundle(
+    config: ProviderConfig,
+    api_key: Option<SecretString>,
+) -> Result<ProviderBundle> {
+    let provider = Arc::new(OpenAiCompatibleProvider::new_strict_offline(
+        config, api_key,
+    )?);
+    let vision: Option<Arc<dyn VisionProvider>> = if provider.capabilities().vision {
+        Some(provider.clone())
+    } else {
+        None
+    };
+    Ok(ProviderBundle {
+        ai: provider.clone(),
+        text: provider.clone(),
+        discovery: Some(provider),
+        vision,
+    })
 }
 
 /// Construct a `ProviderBundle` targeting a loopback mock server for offline contract tests.

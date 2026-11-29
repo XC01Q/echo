@@ -319,6 +319,57 @@ impl AppDatabase {
             })?;
         }
 
+        if !Self::has_migration(conn, 4)? {
+            let now = OffsetDateTime::now_utc().unix_timestamp();
+            let tx = conn.transaction().map_err(|e| EchoError::Storage {
+                message: format!("Failed to begin v4_offline_ai migration transaction: {e}"),
+            })?;
+
+            let has_metadata_col = {
+                let mut stmt = tx.prepare("PRAGMA table_info(local_models)").map_err(|e| {
+                    EchoError::Storage {
+                        message: format!("Failed to inspect local_models schema: {e}"),
+                    }
+                })?;
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| EchoError::Storage {
+                        message: format!("Failed to query local_models columns: {e}"),
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(|e| EchoError::Storage {
+                        message: format!("Failed to collect local_models columns: {e}"),
+                    })?;
+                cols.iter().any(|c| c == "metadata_json")
+            };
+
+            if !has_metadata_col {
+                tx.execute("ALTER TABLE local_models ADD COLUMN metadata_json TEXT", [])
+                    .map_err(|e| EchoError::Storage {
+                        message: format!("Failed to add metadata_json column to local_models: {e}"),
+                    })?;
+            }
+
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_local_models_kind ON local_models(kind);",
+            )
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to create v4_offline_ai index: {e}"),
+            })?;
+
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                params![4_i64, "v4_offline_ai", now],
+            )
+            .map_err(|e| EchoError::Storage {
+                message: format!("Failed to record v4_offline_ai migration: {e}"),
+            })?;
+
+            tx.commit().map_err(|e| EchoError::Storage {
+                message: format!("Failed to commit v4_offline_ai migration: {e}"),
+            })?;
+        }
+
         Ok(())
     }
 
@@ -1127,6 +1178,7 @@ mod tests {
                     (1, "v1_baseline".to_string()),
                     (2, "v2_multi_provider".to_string()),
                     (3, "v3_hybrid_stt".to_string()),
+                    (4, "v4_offline_ai".to_string()),
                 ]
             );
 
@@ -1162,7 +1214,7 @@ mod tests {
             let migration_count: i64 = guard
                 .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
                 .expect("count migrations");
-            assert_eq!(migration_count, 3);
+            assert_eq!(migration_count, 4);
         }
 
         cleanup_sqlite_files(&db_path);
@@ -1472,6 +1524,7 @@ mod tests {
                         (1, "v1_baseline".to_string()),
                         (2, "v2_multi_provider".to_string()),
                         (3, "v3_hybrid_stt".to_string()),
+                        (4, "v4_offline_ai".to_string()),
                     ]
                 );
             }
@@ -1527,9 +1580,101 @@ mod tests {
             let migration_count: i64 = guard
                 .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
                 .expect("count migrations");
-            assert_eq!(migration_count, 3);
+            assert_eq!(migration_count, 4);
         }
 
+        cleanup_sqlite_files(&db_path);
+    }
+
+    #[test]
+    fn migrates_synthetic_v0_3_0_database_without_data_loss() {
+        let db_path =
+            std::env::temp_dir().join(format!("echo_v0_3_0_migration_test_{}.db", Uuid::new_v4()));
+        {
+            let conn = Connection::open(&db_path).expect("create synthetic v0.3.0 db");
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                     version INTEGER PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     applied_at INTEGER NOT NULL
+                 );
+                 INSERT INTO schema_migrations (version, name, applied_at) VALUES
+                     (1, 'v1_baseline', 1700000000),
+                     (2, 'v2_multi_provider', 1700000100),
+                     (3, 'v3_hybrid_stt', 1700000200);
+                 CREATE TABLE app_settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE usage_state (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE sessions (
+                     id TEXT PRIMARY KEY,
+                     title TEXT NOT NULL,
+                     app_mode TEXT NOT NULL,
+                     model_id TEXT NOT NULL,
+                     workspace_id TEXT,
+                     started_at INTEGER NOT NULL,
+                     ended_at INTEGER,
+                     duration_secs INTEGER NOT NULL DEFAULT 0,
+                     total_tokens INTEGER NOT NULL DEFAULT 0,
+                     provider_id TEXT
+                 );
+                 CREATE TABLE conversation_turns (
+                     id TEXT PRIMARY KEY,
+                     session_id TEXT NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     detected_question TEXT,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE ai_providers (
+                     id TEXT PRIMARY KEY,
+                     kind TEXT NOT NULL,
+                     enabled INTEGER NOT NULL DEFAULT 1,
+                     json TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE provider_usage (
+                     provider_id TEXT PRIMARY KEY,
+                     requests_count INTEGER NOT NULL DEFAULT 0,
+                     prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                     response_tokens INTEGER NOT NULL DEFAULT 0,
+                     total_tokens INTEGER NOT NULL DEFAULT 0,
+                     estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                     halted_429 INTEGER NOT NULL DEFAULT 0,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE local_models (
+                     id TEXT PRIMARY KEY,
+                     kind TEXT NOT NULL,
+                     filename TEXT NOT NULL,
+                     path TEXT NOT NULL,
+                     size_bytes INTEGER NOT NULL,
+                     sha256 TEXT,
+                     license TEXT NOT NULL,
+                     installed_at INTEGER NOT NULL
+                 );
+                 INSERT INTO local_models (id, kind, filename, path, size_bytes, sha256, license, installed_at)
+                 VALUES ('ggml-tiny-q5_1', 'stt_whisper_ggml', 'ggml-tiny-q5_1.bin', '/tmp/ggml-tiny-q5_1.bin', 32152673, NULL, 'MIT', 1700000200);",
+            )
+            .expect("seed v0.3.0 schema");
+        }
+
+        let db = AppDatabase::open(&db_path).expect("migrate v0.3.0 db to v0.4.0");
+        let models = db.list_local_models().expect("list migrated local_models");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "ggml-tiny-q5_1");
+
+        {
+            let guard = db.conn.lock().expect("db lock");
+            let v4_applied: i64 = guard
+                .query_row(
+                    "SELECT COUNT(*) FROM schema_migrations WHERE version = 4",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("check v4 migration");
+            assert_eq!(v4_applied, 1);
+        }
+
+        drop(db);
         cleanup_sqlite_files(&db_path);
     }
 

@@ -189,6 +189,42 @@ impl Default for LocalSttSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformancePreset {
+    Eco,
+    #[default]
+    Balanced,
+    Performance,
+    Custom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct OfflineAiSettings {
+    pub strict_offline: bool,
+    pub performance_preset: PerformancePreset,
+    pub models_dir: Option<String>,
+    pub active_llm_model_id: Option<String>,
+    pub gpu_layers: Option<u32>,
+    pub context_length: Option<u32>,
+    pub allow_lan_local_endpoints: bool,
+}
+
+impl Default for OfflineAiSettings {
+    fn default() -> Self {
+        Self {
+            strict_offline: true,
+            performance_preset: PerformancePreset::Balanced,
+            models_dir: None,
+            active_llm_model_id: None,
+            gpu_layers: None,
+            context_length: None,
+            allow_lan_local_endpoints: false,
+        }
+    }
+}
+
 /// Complete persisted non-secret settings (never stores API key).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -233,6 +269,9 @@ pub struct AppSettings {
     /// Local speech-to-text and hybrid intelligence settings.
     #[serde(default)]
     pub local_stt: LocalSttSettings,
+    /// Fully offline AI hardware preset, local GGUF model, and strict loopback settings.
+    #[serde(default)]
+    pub offline_settings: OfflineAiSettings,
 }
 
 impl Default for AppSettings {
@@ -266,6 +305,7 @@ impl Default for AppSettings {
             active_stt_engine: default_active_stt_engine(),
             vad: VadSettings::default(),
             local_stt: LocalSttSettings::default(),
+            offline_settings: OfflineAiSettings::default(),
         }
     }
 }
@@ -442,5 +482,17 @@ mod tests {
         assert!(!parsed.local_stt.hybrid_send_images);
         assert_eq!(parsed.local_stt.question_debounce_ms, 900);
         assert_eq!(parsed.local_stt.context_window_turns, 12);
+
+        assert_eq!(parsed.offline_settings, OfflineAiSettings::default());
+        assert!(parsed.offline_settings.strict_offline);
+        assert_eq!(
+            parsed.offline_settings.performance_preset,
+            PerformancePreset::Balanced
+        );
+        assert_eq!(parsed.offline_settings.models_dir, None);
+        assert_eq!(parsed.offline_settings.active_llm_model_id, None);
+        assert_eq!(parsed.offline_settings.gpu_layers, None);
+        assert_eq!(parsed.offline_settings.context_length, None);
+        assert!(!parsed.offline_settings.allow_lan_local_endpoints);
     }
 }

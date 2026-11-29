@@ -4,7 +4,8 @@
 
 | Version | Supported | Notes |
 | :--- | :--- | :--- |
-| `0.3.x` | **Yes** | Current target milestone (`v0.3.0` — Hybrid Intelligence) |
+| `0.4.x` | **Yes** | Current target milestone (`v0.4.0` — Fully Offline AI) |
+| `0.3.x` | **Yes** | Hybrid Intelligence (`v0.3.0`) |
 | `0.2.x` | **Yes** | Universal AI Provider Engine (`v0.2.0`) |
 | `0.1.x` | **Yes** | Initial public release (`v0.1.0` / `v0.1.1`) |
 | `< 0.1.0` | No | Pre-release development snapshots |
@@ -41,7 +42,8 @@ Please report security vulnerabilities privately using **GitHub Private Vulnerab
   - Rejection of embedded credentials (`https://user:pass@...`), non-`http`/`https` schemes, `metadata.google.internal`/`metadata.goog`, and link-local/unspecified/multicast IPs (`169.254.0.0/16`, `0.0.0.0/8`, `fe80::/10`, and IPv4-mapped/IPv4-compatible IPv6 variants).
 - `ai_providers::http::build_http_client` sets `redirect::Policy::none()` so `Authorization`, `x-api-key`, and `x-goog-api-key` headers are never forwarded to an HTTP redirect target.
 - `local_stt::validate_loopback_stt_url` restricts `whisper-server` to loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) with no embedded credentials and `redirect::Policy::none()`, ensuring raw audio never leaves the device.
-- `local_stt::validate_model_download_url` restricts model downloads to `https://huggingface.co` and `https://*.hf.co`, while `ModelManager` rejects `..` path traversal, symlinks, and non-`.bin` files on manual import.
+- `local_stt::validate_model_download_url` restricts model downloads to `https://huggingface.co` and `https://*.hf.co`, while `local-stt::ModelManager` and `local-llm::LlmModelManager` enforce `Content-Range` resume validation, download/import byte caps (`2.5 GiB` / `4 GiB` for Whisper `.bin`; `16 GiB` / `32 GiB` for `.gguf`), SHA-256 verification, `b"GGUF"` magic-header checks on `.gguf` imports, symlink refusal, and `..` path-traversal rejection.
+- `echo_core::validate_strict_offline_url` and `ai_providers::build_loopback_http_client` (`.no_proxy()`, `redirect::Policy::none()`) enforce strict loopback-only communication in `ProcessingMode::Offline`, rejecting all cloud providers across sessions, text queries, Knowledge Base retrieval, and screen capture. All mutating, download, import, delete, and preset Tauri commands enforce `require_main_window(&window)?`.
 
 ### 3. Untrusted Data, DOCX Hardening & XSS Defense (`echo-core`, `knowledge-base`, `src/`)
 - Spoken audio transcripts, screen captures, workspace documents, and AI replies are treated as **untrusted external data** with `[UNTRUSTED_DATA_BOUNDARY]` prompt framing.

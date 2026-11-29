@@ -115,6 +115,8 @@ pub struct AppState {
     pub audio_test: Arc<AsyncMutex<Option<AudioTestHandle>>>,
     /// Active in-flight local STT model download cancellation tokens keyed by model ID.
     pub model_downloads: Arc<AsyncMutex<HashMap<String, CancellationToken>>>,
+    /// Active in-flight local LLM (GGUF) model download cancellation tokens keyed by model ID.
+    pub llm_model_downloads: Arc<AsyncMutex<HashMap<String, CancellationToken>>>,
     /// Keeps the latest session channel sink for global shortcut / tray triggers.
     pub latest_live_event_sink: Arc<Mutex<Option<tauri::ipc::Channel<LiveEvent>>>>,
     /// Last frame luma thumbnail for screen-capture deduplication.
@@ -144,5 +146,23 @@ impl AppState {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| Self::default_models_dir(&self.app_data_dir))
+    }
+
+    /// Resolve the default local LLM (GGUF) models directory (`<app_data_dir>/llm_models`).
+    pub fn default_llm_models_dir(app_data_dir: &Path) -> PathBuf {
+        app_data_dir.join("llm_models")
+    }
+
+    /// Resolve the active local LLM models directory, honoring
+    /// `settings.offline_settings.models_dir` when non-empty and falling back to `<app_data_dir>/llm_models`.
+    pub fn resolve_llm_models_dir(&self, settings: &AppSettings) -> PathBuf {
+        settings
+            .offline_settings
+            .models_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Self::default_llm_models_dir(&self.app_data_dir))
     }
 }

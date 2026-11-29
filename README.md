@@ -9,7 +9,7 @@
 
   <p>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Target-v0.3.0-indigo.svg" alt="Target v0.3.0" />
+    <img src="https://img.shields.io/badge/Target-v0.4.0-indigo.svg" alt="Target v0.4.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4.svg" alt="Windows 11 x64" />
     <img src="https://img.shields.io/badge/Built%20with-Tauri%202%20%2B%20Rust-FFC131.svg" alt="Tauri 2 + Rust" />
     <a href="https://github.com/XC01Q/echo/actions/workflows/ci.yml"><img src="https://github.com/XC01Q/echo/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
@@ -53,19 +53,27 @@ Echo AI is designed for transparent, ethical, and productive workflows:
   - Captures system audio (WASAPI loopback), microphone input, or a soft-clipped combined mix (`CombinedMixer`), resampling to **16 kHz mono PCM16** via Hann-windowed sinc resampling with a bounded drop-oldest queue and `25 Hz` throttled metering.
 - **Multi-Provider OS Keyring & Versioned Persistence (`secure-storage`, `src-tauri`):**
   - Stores per-provider secrets in Windows Credential Manager or Linux Secret Service (`org.freedesktop.secrets`), never in SQLite or JSON.
-  - Transactional `schema_migrations` in `echo.db` (`v1_baseline`, `v2_multi_provider`, and `v3_hybrid_stt`) preserving existing `v0.1.x` / `v0.2.x` user data.
+  - Transactional `schema_migrations` in `echo.db` (`v1_baseline`, `v2_multi_provider`, `v3_hybrid_stt`, and `v4_offline_ai`) preserving existing `v0.1.x`–`v0.3.x` user data.
 - **Capability-Aware Desktop UI & Floating Overlay (`src/`):**
-  - React 19 UI with `ProvidersView`, `LocalModelsView`, capability badges (`Native Audio`, `Vision`, `Streaming`), English / Ukrainian / Russian localization, 8 operating modes, 7 answer profiles, Knowledge Base (`echo_kb.db`), optional `xcap` screen capture, and Always-on-Top `#overlay` window.
+  - React 19 UI with `ProvidersView`, `LocalModelsView`, `OfflineLlmPanel`, capability badges (`Native Audio`, `Vision`, `Streaming`), English / Ukrainian / Russian localization, 8 operating modes, 7 answer profiles, Knowledge Base (`echo_kb.db`), optional `xcap` screen capture, and Always-on-Top `#overlay` window.
 - **Windows Packaging:** Compiled and packaged as a Windows 11 x64 NSIS installer.
 
-### Newly Implemented (`v0.3.0` — Hybrid Intelligence)
+### Stable (`v0.3.0` — Hybrid Intelligence)
 - **Local Whisper STT & Model Manager (`local-stt` + `LocalModelsView`):**
-  - Optional local speech-to-text via loopback `whisper-server` (`http://127.0.0.1:8178/inference`) or `whisper-cli` subprocess (`whisper_in_process` remains **planned/unsupported** in `v0.3.0`).
-  - Curated official `ggerganov/whisper.cpp` GGML `.bin` catalog (`ggml-tiny-q5_1` through `ggml-large-v3-q5_0`, recommending `ggml-large-v3-turbo-q5_0` for `EN`/`UK`/`RU`), resumable HTTPS downloads, SHA-256 verification, and manual `.bin` import.
+  - Optional local speech-to-text via loopback `whisper-server` (`http://127.0.0.1:8178/inference`) or `whisper-cli` subprocess (`whisper_in_process` remains **planned/unsupported**).
+  - Curated official `ggerganov/whisper.cpp` GGML `.bin` catalog (`ggml-tiny-q5_1` through `ggml-large-v3-q5_0`, recommending `ggml-large-v3-turbo-q5_0` for `EN`/`UK`/`RU`) with verified HuggingFace Git-LFS SHA-256 digests, resumable HTTPS downloads, and manual `.bin` import.
   - **Live vs. Mock Verification:** Verified end-to-end with offline mock loopback `whisper-server` integration tests; live use requires user-installed `whisper-server` or `whisper-cli` plus a downloaded GGML `.bin` model. See [`docs/LOCAL_STT.md`](./docs/LOCAL_STT.md).
 - **Pure-Rust Two-Stage VAD & Multilingual Question Detection (`local-stt` + `session-manager`):**
   - `SpeechSegmenter` (adaptive RMS noise floor + Zero-Crossing Rate gate, bounded pre-roll, hangover silence, `max_utterance_ms` cap) feeds `QuestionDetector` (`EN`/`UK`/`RU`) and debounced, bounded `ConversationContextManager`.
-  - **Hybrid Privacy Guarantee:** Raw audio stays **100% local** (`whisper-server` URLs are strictly validated to loopback `localhost`/`127.0.0.1`/`[::1]`, `audio_seconds_sent == 0`), and `hybrid_send_images` is **disabled by default**. However, local STT does **not** make the text/context query sent to a Cloud LLM private—sanitized transcript text and bounded rolling context are still sent to your configured Cloud LLM (unless using `LiveTranscription`, which makes 0 LLM calls). See [`docs/HYBRID_MODE.md`](./docs/HYBRID_MODE.md).
+  - **Hybrid Privacy Guarantee:** Raw audio stays **100% local** (`audio_seconds_sent == 0`), and `hybrid_send_images` is **disabled by default**. However, sanitized transcript text and bounded rolling context are still sent to your configured Cloud LLM (unless using `LiveTranscription` or `v0.4.0` Offline Mode). See [`docs/HYBRID_MODE.md`](./docs/HYBRID_MODE.md).
+
+### Newly Implemented (`v0.4.0` — Fully Offline AI)
+- **Local LLM Engines & Strict Offline Mode (`ai-providers` + `echo-core` + `knowledge-base`):**
+  - Auto-detection (`detect_local_llm_engines`) and 1-click setup presets for **Ollama** (`11434`, SSE + `/api/chat` NDJSON), **LM Studio** (`1234`), and **`llama.cpp` (`llama-server` on `9931`/`8080`)**.
+  - **Strict Offline Guarantee (`ProcessingMode::Offline`):** Zero external network traffic—enforces strict loopback URLs (`localhost`/`127.0.0.1`/`[::1]`), bypasses system proxies (`.no_proxy()`), disables cloud providers and remote KB calls (`build_offline_workspace_summary`), and keeps both raw audio and text reasoning on-device. See [`docs/OFFLINE_MODE.md`](./docs/OFFLINE_MODE.md).
+- **Hardware Profiling & GGUF Model Manager (`local-llm` + `OfflineLlmPanel`):**
+  - Runtime CPU/RAM (`sysinfo`) and Vulkan (`ash` `loaded`, zero Vulkan SDK dep) detection with **AMD Radeon 780M** / RDNA3 UMA APU awareness, `Eco` / `Balanced` / `Performance` / `Custom` presets, and `Whisper + LLM + KV <= 60%` RAM (`>= 4 GB` OS headroom) budget checks.
+  - Curated 7-model GGUF (`Q4_K_M`, `1.5B`–`8B`) catalog with verified HuggingFace Git-LFS SHA-256 digests, disk-space pre-checks, resumable HTTPS downloads, and `b"GGUF"`-validated imports.
 
 ### Experimental
 - **Linux (`audio-linux`, Wayland, AppImage & Arch `PKGBUILD`):**
@@ -74,8 +82,8 @@ Echo AI is designed for transparent, ethical, and productive workflows:
 - **Windows 11 Per-Process Audio Loopback:** Implemented via `ActivateAudioInterfaceAsync` (requires Windows 10 Build 20348+ / Windows 11); falls back to full render-endpoint WASAPI loopback on older builds.
 
 ### Planned
-- **`v0.3.0` Follow-Up (`whisper_in_process`):** Optional in-process `whisper-rs` / FFI bindings remain planned/unsupported in `v0.3.0` (use `whisper-server` or `whisper-cli`).
-- **`v0.4.0` — Fully Offline Mode:** Local LLM inference via **Ollama**, **LM Studio**, and **llama.cpp** (including **AMD Radeon 780M Vulkan** acceleration) with a built-in **Model Manager** and zero external network traffic.
+- **`whisper_in_process`:** Optional in-process `whisper-rs` / FFI bindings remain planned/unsupported (use `whisper-server` or `whisper-cli`).
+- **macOS Exploration & Code Signing:** Initial macOS research, Windows Authenticode signing, and community plugins/exports in [`ROADMAP.md`](./ROADMAP.md).
 
 ---
 
@@ -162,9 +170,9 @@ Get-FileHash .\EchoAI-v*-Windows-x64-Setup.exe -Algorithm SHA256
 flowchart LR
     A["System Audio / Microphone"] --> B["audio-windows / audio-linux"]
     B --> C["audio-engine (16 kHz PCM16)"]
-    C --> D["session-manager (11-State FSM)"]
-    D --> E["gemini-client (Live WS) / ai-providers (REST & SSE)"]
-    E --> F["Configured Cloud / Compatible Provider"]
+    C --> D["local-stt (Optional VAD + Whisper) / session-manager"]
+    D --> E["ai-providers / gemini-client / local-llm"]
+    E --> F["Cloud Provider or Loopback Ollama / LM Studio / llama.cpp"]
     F --> E
     E --> D
     D --> G["Tauri IPC (Channel&lt;LiveEvent&gt;)"]
@@ -210,6 +218,7 @@ NO_STRIP=true npx tauri build --bundles appimage
 - **AI Providers Guide:** [`docs/AI_PROVIDERS.md`](./docs/AI_PROVIDERS.md)
 - **Local Speech-to-Text (Whisper.cpp & VAD):** [`docs/LOCAL_STT.md`](./docs/LOCAL_STT.md)
 - **Hybrid Mode Architecture & Privacy:** [`docs/HYBRID_MODE.md`](./docs/HYBRID_MODE.md)
+- **Fully Offline AI Mode & Radeon 780M Guide:** [`docs/OFFLINE_MODE.md`](./docs/OFFLINE_MODE.md)
 - **Linux Runtime Test Plan:** [`docs/LINUX_RUNTIME_TEST_PLAN.md`](./docs/LINUX_RUNTIME_TEST_PLAN.md)
 - **Architecture:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Development Setup:** [`DEVELOPMENT.md`](./DEVELOPMENT.md)

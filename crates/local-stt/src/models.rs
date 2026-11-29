@@ -958,7 +958,7 @@ fn info_name(id: &str) -> &str {
     id.trim()
 }
 
-fn part_path_for(final_path: &Path) -> PathBuf {
+pub fn part_path_for(final_path: &Path) -> PathBuf {
     let mut os = final_path.as_os_str().to_os_string();
     os.push(".part");
     PathBuf::from(os)
@@ -998,7 +998,7 @@ fn validate_import_size(len: u64) -> Result<()> {
     Ok(())
 }
 
-fn parse_content_range(header_val: &str) -> Option<(u64, u64, Option<u64>)> {
+pub fn parse_content_range(header_val: &str) -> Option<(u64, u64, Option<u64>)> {
     let trimmed = header_val.trim();
     if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes ") {
         return None;
@@ -1023,7 +1023,7 @@ fn parse_content_range(header_val: &str) -> Option<(u64, u64, Option<u64>)> {
     Some((start, end, total))
 }
 
-async fn atomic_replace_file(src: &Path, dst: &Path) -> Result<()> {
+pub async fn atomic_replace_file(src: &Path, dst: &Path) -> Result<()> {
     match tokio::fs::rename(src, dst).await {
         Ok(()) => Ok(()),
         Err(first_err) => {
@@ -1065,7 +1065,7 @@ async fn atomic_replace_file(src: &Path, dst: &Path) -> Result<()> {
     }
 }
 
-fn emit_progress<F>(
+pub fn emit_progress<F>(
     cb: &mut F,
     model_id: &str,
     downloaded_bytes: u64,
@@ -1089,7 +1089,7 @@ fn emit_progress<F>(
     });
 }
 
-fn build_download_client(enforce_hf_allowlist: bool) -> Result<Client> {
+pub fn build_download_client(enforce_hf_allowlist: bool) -> Result<Client> {
     ensure_rustls_provider();
 
     let policy = if enforce_hf_allowlist {

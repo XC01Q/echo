@@ -13,18 +13,20 @@ flowchart LR
         L["audio-linux (PipeWire/Pulse)"]
     end
     AE["audio-engine\n(Resample 16 kHz Mono PCM16 + Drop-Oldest Queue)"]
-    VAD["local-stt (Optional Hybrid)\n(SpeechSegmenter VAD + WhisperServer/CLI + QuestionDetector)"]
+    VAD["local-stt (Hybrid / Offline)\n(SpeechSegmenter VAD + WhisperServer/CLI + QuestionDetector)"]
     SM["session-manager\n(11-State FSM + HybridSessionManager)"]
-    AP["ai-providers / gemini-client\n(Live WS + Provider REST/SSE)"]
-    API["Configured AI Provider\n(Gemini / OpenAI / Anthropic / OpenRouter / Groq / DeepSeek / Compatible)"]
+    LLM["local-llm (Offline)\n(Hardware/Vulkan UMA Probe + GGUF Manager)"]
+    AP["ai-providers / gemini-client\n(Live WS + Provider REST/SSE + Strict Loopback)"]
+    API["Configured AI Provider\n(Cloud or Local Ollama / LM Studio / llama.cpp)"]
     IPC["src-tauri\n(Channel<LiveEvent> + Scoped emit_to)"]
-    UI["React 19 UI & #overlay\n(ProvidersView + LocalModelsView + rAF Meter + XSS-Safe Markdown/KaTeX)"]
+    UI["React 19 UI & #overlay\n(ProvidersView + LocalModelsView + OfflineLlmPanel + rAF Meter)"]
 
     W --> AE
     L --> AE
     AE -->|Cloud Mode| SM
-    AE -->|Hybrid Mode| VAD
+    AE -->|Hybrid / Offline Mode| VAD
     VAD -->|Sanitized Text + Context| SM
+    LLM --> IPC
     SM --> AP
     AP <--> API
     SM --> IPC
@@ -42,33 +44,34 @@ Monitor / Window / Region
 
 ## 2. Workspace Crates
 
-Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 13 library crates, 1 offline test server, and 1 Tauri host binary:
+Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 14 library crates, 1 offline test server, and 1 Tauri host binary:
 
 | Crate / Package | Path | Responsibility |
 | :--- | :--- | :--- |
-| `echo-core` | `crates/echo-core` | Shared data contracts, `EchoError` / `ProviderError`, `crates/echo-core/src/provider.rs` (`ProcessingMode`, `ProviderKind`, `PricingTier`, `ProviderCapabilities`, `ProviderConfig`, `AiProvider` traits, `validate_provider_base_url`), `AudioCaptureBackend`, 11-state `SessionState`, `LiveEvent`, `AppMode`, `AnswerProfile`, `SystemPromptBuilder`. |
-| `ai-providers` | `crates/ai-providers` | Universal AI Provider Engine: `ProviderBundle`, `build_provider_bundle`, `GeminiProviderAdapter`, `AnthropicProvider`, `OpenAiCompatibleProvider`, hardened `reqwest` HTTP client (`redirect::Policy::none()`), SSE parser, and secret-redacted error classification. |
+| `echo-core` | `crates/echo-core` | Shared data contracts, `EchoError` / `ProviderError`, `crates/echo-core/src/provider.rs` (`ProcessingMode`, `ProviderKind`, `PricingTier`, `ProviderCapabilities`, `ProviderConfig`, `AiProvider` traits, `validate_provider_base_url`, `validate_strict_offline_url`), `OfflineAiSettings`, `PerformancePreset`, `LocalLlmEngineStatus`, 11-state `SessionState`, `LiveEvent`, `AppMode`, `AnswerProfile`, `SystemPromptBuilder`. |
+| `ai-providers` | `crates/ai-providers` | Universal AI Provider Engine: `ProviderBundle`, `build_provider_bundle`, `build_strict_offline_provider_bundle`, `detect_local_llm_engines`, `GeminiProviderAdapter`, `AnthropicProvider`, `OpenAiCompatibleProvider` (SSE + Ollama `/api/chat` NDJSON), hardened `reqwest` HTTP clients (`redirect::Policy::none()`, `.no_proxy()` on loopback). |
 | `audio-engine` | `crates/audio-engine` | Sample format conversion (`f32`/`i24`/`i16`), multi-channel mono downmix, Hann-windowed sinc resampling to 16 kHz, RMS/peak metrics, bounded drop-oldest queue, `CombinedMixer`. |
 | `audio-windows` | `crates/audio-windows` | Windows WASAPI loopback, microphone capture, per-process loopback (`ActivateAudioInterfaceAsync`), finite event waits (`wait_for_event(20)`), Bluetooth HFP & USB device detection. |
 | `audio-linux` | `crates/audio-linux` | Linux PipeWire/PulseAudio monitor & source capture, `pactl`/`wpctl` node enumeration. |
 | `gemini-client` | `crates/gemini-client` | Official `v1beta` WebSocket Live client (`tokio-tungstenite` + `rustls`), REST `models`, `streamGenerateContent` SSE, Files API upload/delete, `SecretString` redaction. |
 | `local-stt` | `crates/local-stt` | Pure-Rust two-stage VAD (`SpeechSegmenter`), WAV/multipart encoder, loopback `WhisperServerStt` (`http://127.0.0.1:8178/inference`) & `WhisperCliStt` backends, multilingual (`EN`/`UK`/`RU`) `QuestionDetector`, `ConversationContextManager`, and `WhisperModelCatalog` / `ModelManager`. |
-| `session-manager` | `crates/session-manager` | 11-state FSM, `CancellationToken` lifecycle, `goAway` preemptive reconnect with `sessionResumption` handle, `HybridSessionManager` (VAD → local STT → question detection → text LLM), capped exponential backoff + jitter, hard-stop on `429`/auth errors. |
+| `local-llm` | `crates/local-llm` | Host CPU/RAM (`sysinfo`) and runtime Vulkan (`ash` `loaded`) hardware profiling, AMD Radeon 780M / UMA memory budget evaluation (`Whisper + LLM + KV <= 60%` RAM, `>= 4 GB` OS headroom), curated GGUF catalog (`LlmModelCatalog`), resumable HuggingFace downloads, and `b"GGUF"`-validated imports (`LlmModelManager`). |
+| `session-manager` | `crates/session-manager` | 11-state FSM, `CancellationToken` lifecycle, `goAway` preemptive reconnect with `sessionResumption` handle, `HybridSessionManager` (shared by Hybrid & Offline VAD → local STT → question detection → text LLM), capped exponential backoff + jitter, hard-stop on `429`/auth errors. |
 | `quota-manager` | `crates/quota-manager` | `FreeOnly` vs `CreditsPaid` guardrails, `PricingTier` enforcement (`LocalFree`, `VerifiedFreeTier`, `PotentiallyPaid`, `UnknownPricing`), per-provider usage tracking, daily/session/USD thresholds, `is_local_estimate = true`. |
 | `secure-storage` | `crates/secure-storage` | Multi-entry `keyring` v3 OS secret store (`windows-native` / `sync-secret-service` + `crypto-rust`), `validate_secret_entry_id` (`1..=64` `[a-zA-Z0-9_-]`), Windows 2560-byte UTF-16LE guard, and `InMemorySecretStore` for tests. |
 | `screen-capture` | `crates/screen-capture` | `xcap` monitor/window/region capture (off by default), JPEG compression, `32x32` luma thumbnail diffing. |
-| `knowledge-base` | `crates/knowledge-base` | SQLite topic workspaces (`echo_kb.db`), local TXT/MD/Code/DOCX/PDF text extraction with ZIP/XML safety limits, Gemini Files API 48h TTL tracking & cleanup. |
+| `knowledge-base` | `crates/knowledge-base` | SQLite topic workspaces (`echo_kb.db`), local TXT/MD/Code/DOCX/PDF text extraction with ZIP/XML safety limits, offline local-only `build_offline_workspace_summary`, and Gemini Files API 48h TTL tracking & cleanup. |
 | `diagnostics` | `crates/diagnostics` | 7-component health registry, rolling latency averages, secret-redacting log ring buffer (`redact_secrets`), anonymized JSON export. |
-| `echo-ai` | `src-tauri` | Tauri 2 host, `AppDatabase` (`rusqlite` bundled WAL + transactional `schema_migrations` + `spawn_blocking`), IPC commands, system tray, global shortcuts, `main` & `overlay` windows. |
-| `mock-server` | `tests/mock-server` | Offline WebSocket + HTTP mock server for zero-quota contract, integration, and stress testing. |
+| `echo-ai` | `src-tauri` | Tauri 2 host, `AppDatabase` (`rusqlite` bundled WAL + transactional `schema_migrations` + `spawn_blocking`), IPC commands (`require_main_window` checks), system tray, global shortcuts, `main` & `overlay` windows. |
+| `mock-server` | `tests/mock-server` | Offline WebSocket + HTTP mock server for zero-quota contract, hybrid, offline, and stress testing. |
 
 ---
 
 ## 3. Universal AI Provider Engine (`echo-core/src/provider.rs` & `crates/ai-providers`)
 
 - **Core Contracts (`crates/echo-core/src/provider.rs`):**
-  - `ProcessingMode`: `Cloud` (default), `Hybrid` (implemented in `v0.3.0`), and `Offline` (planned `v0.4.0`).
-  - `ProviderKind`: `Gemini`, `OpenAi`, `Anthropic`, `OpenRouter`, `Groq`, `DeepSeek`, `OpenAiCompatible`, plus local placeholders `Ollama`, `LmStudio`, `LlamaCppServer`.
+  - `ProcessingMode`: `Cloud` (default), `Hybrid` (`v0.3.0`), and `Offline` (`v0.4.0`).
+  - `ProviderKind`: `Gemini`, `OpenAi`, `Anthropic`, `OpenRouter`, `Groq`, `DeepSeek`, `OpenAiCompatible`, and local engines `Ollama`, `LmStudio`, `LlamaCppServer`.
   - `ProviderCapabilities`: Declares `native_audio`, `text_input`, `text_output`, `vision`, `streaming`, `function_calling`, `session_resumption`, `transcription`, `usage_accounting`, `local_inference`, `model_discovery`, and `max_context_tokens`.
   - Traits: `AiProvider`, `TextGenerationProvider`, `VisionProvider`, `ModelDiscovery`, `RealtimeAudioProvider`, and `SpeechToTextProvider`.
 - **Provider Adapters (`crates/ai-providers`):**
@@ -112,12 +115,14 @@ Echo AI is organized as a Cargo workspace (`Cargo.toml`) with 13 library crates,
     - `1` (`v1_baseline`): Creates `app_settings`, `sessions`, and `conversation_turns`.
     - `2` (`v2_multi_provider`): Adds `ai_providers` table, `sessions.provider_id` column, and seeds `default-gemini` from existing `app_settings` so `v0.1.x` user data migrates cleanly.
     - `3` (`v3_hybrid_stt`): Adds `local_models` table for tracking installed/imported Whisper GGML `.bin` models alongside `VadSettings` and `LocalSttSettings`.
+    - `4` (`v4_offline_ai`): Adds `metadata_json` column and `idx_local_models_kind` index on `local_models` for offline GGUF model metadata.
 - **Tauri 2 IPC & Least-Privilege Capabilities:**
   - `LiveEvent` updates stream via `tauri::ipc::Channel<LiveEvent>`; `#overlay` updates use scoped `emit_to`.
+  - Mutating, download, import, delete, and preset-creation commands enforce `require_main_window(&window)?`.
   - `src-tauri/tauri.conf.json` enforces strict CSP (`connect-src 'self' ipc: http://ipc.localhost;`) and separates `main` (`capabilities/default.json`) and `overlay` (`capabilities/overlay.json`).
 - **Frontend (`src/`):**
-  - `src/views/ProvidersView.tsx`: Capability-aware provider management UI (provider creation/editing, OS keyring secret save/delete, health check, model discovery, `PricingTier` badges, and `FreeOnly` warnings).
-  - `src/views/LocalModelsView.tsx`: Local Whisper GGML `.bin` model catalog, resumable downloads, manual `.bin` import, VAD tuning, and `whisper-server` / `whisper-cli` configuration (SHA-256 verification is implemented in `crates/local-stt` / `ModelManager` when a catalog entry specifies `sha256`).
+  - `src/views/ProvidersView.tsx`: Capability-aware provider management UI (Cloud / Hybrid / Strict Offline mode selector, local engine auto-detection & 1-click presets, OS keyring secret save/delete, health check, model discovery, `PricingTier` badges, and `FreeOnly` warnings).
+  - `src/views/LocalModelsView.tsx` & `src/components/OfflineLlmPanel.tsx`: Local Whisper GGML `.bin` catalog + VAD tuning, plus Offline LLM (`.gguf`) catalog/import and Hardware / AMD Radeon 780M Vulkan UMA memory budget bar (`Eco`/`Balanced`/`Performance`/`Custom`).
   - `useRef` + `requestAnimationFrame` (`rAF`) audio meter at 25 Hz.
   - `MarkdownRenderer.tsx` chains `rehype-sanitize` **before** `rehype-katex` (`trust: false`, no `rehype-raw`, no `dangerouslySetInnerHTML`).
 
