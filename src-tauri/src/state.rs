@@ -109,6 +109,9 @@ pub struct AppState {
     pub diagnostics: DiagnosticsEngine,
     pub settings: Arc<Mutex<AppSettings>>,
     pub active_session: Arc<AsyncMutex<Option<ActiveSessionRuntime>>>,
+    /// Serializes session startup across `start_live_session` and `start_hybrid_session_internal`
+    /// so rapid double-starts cannot both tear down and spawn competing session pipelines.
+    pub session_start_lock: Arc<AsyncMutex<()>>,
     pub audio_test: Arc<AsyncMutex<Option<AudioTestHandle>>>,
     /// Active in-flight local STT model download cancellation tokens keyed by model ID.
     pub model_downloads: Arc<AsyncMutex<HashMap<String, CancellationToken>>>,

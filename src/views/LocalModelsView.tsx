@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,6 +21,7 @@ import {
   DEFAULT_LOCAL_STT_SETTINGS,
   DEFAULT_VAD_SETTINGS,
   echoApi,
+  getWhisperCliPlaceholder,
   isLoopbackUrl,
 } from '../lib/tauri';
 import type {
@@ -29,6 +30,7 @@ import type {
   LocalSttModel,
   LocalSttStatus,
   ModelDownloadProgress,
+  ModelDownloadStatus,
   VadSettings,
 } from '../types/echo';
 
@@ -60,6 +62,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   const [sttStatus, setSttStatus] = useState<LocalSttStatus | null>(null);
   const [testing, setTesting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const cancelIntentRef = useRef<Record<string, 'paused' | 'cancelled'>>({});
 
   const loadModels = async () => {
     setLoading(true);
@@ -79,37 +82,89 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
   const handleDownload = async (modelId: string) => {
     setErrorMsg(null);
+    delete cancelIntentRef.current[modelId];
+    const progressState: { latestStatus: ModelDownloadStatus } = {
+      latestStatus: 'downloading',
+    };
     setProgressById((prev) => ({
       ...prev,
       [modelId]: {
         model_id: modelId,
-        downloaded_bytes: 0,
-        total_bytes: null,
+        downloaded_bytes: prev[modelId]?.status === 'paused' ? prev[modelId].downloaded_bytes : 0,
+        total_bytes: prev[modelId]?.total_bytes ?? null,
         status: 'downloading',
         error: null,
       },
     }));
     try {
       const updated = await echoApi.downloadSttModel(modelId, (prog) => {
+        const intent = cancelIntentRef.current[modelId];
+        if (prog.status === 'cancelled') {
+          progressState.latestStatus = intent ?? 'cancelled';
+          setProgressById((prev) => {
+            const current = prev[modelId];
+            if (intent === 'paused' || current?.status === 'paused') {
+              return {
+                ...prev,
+                [modelId]: { ...prog, status: 'paused', error: null },
+              };
+            }
+            return { ...prev, [modelId]: prog };
+          });
+          return;
+        }
+        if (intent && prog.status === 'downloading') {
+          return;
+        }
+        progressState.latestStatus = prog.status;
         setProgressById((prev) => ({ ...prev, [modelId]: prog }));
       });
+      delete cancelIntentRef.current[modelId];
       setModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      const intent = cancelIntentRef.current[modelId];
+      const isUserCancellation =
+        Boolean(intent) ||
+        progressState.latestStatus === 'cancelled' ||
+        progressState.latestStatus === 'paused' ||
+        /download cancelled/i.test(msg);
+
+      if (isUserCancellation) {
+        setProgressById((prev) => {
+          const current = prev[modelId];
+          if (!current) return prev;
+          const targetStatus =
+            intent === 'paused' || current.status === 'paused' ? 'paused' : 'cancelled';
+          if (current.status === targetStatus && current.error === null) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [modelId]: { ...current, status: targetStatus, error: null },
+          };
+        });
+        return;
+      }
+      setErrorMsg(msg);
     }
   };
 
-  const handleCancelDownload = async (modelId: string) => {
+  const handlePauseOrCancelDownload = async (
+    modelId: string,
+    targetStatus: 'paused' | 'cancelled'
+  ) => {
+    cancelIntentRef.current[modelId] = targetStatus;
+    setProgressById((prev) => {
+      const current = prev[modelId];
+      if (!current || current.status === 'completed') return prev;
+      return {
+        ...prev,
+        [modelId]: { ...current, status: targetStatus, error: null },
+      };
+    });
     try {
       await echoApi.cancelModelDownload(modelId);
-      setProgressById((prev) => {
-        const current = prev[modelId];
-        if (!current) return prev;
-        return {
-          ...prev,
-          [modelId]: { ...current, status: 'paused' },
-        };
-      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -117,6 +172,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
 
   const handleDeleteModel = async (modelId: string) => {
     setErrorMsg(null);
+    delete cancelIntentRef.current[modelId];
     try {
       await echoApi.deleteSttModel(modelId);
       setModels((prev) =>
@@ -333,7 +389,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                     <>
                       <button
                         type="button"
-                        onClick={() => handleCancelDownload(m.id)}
+                        onClick={() => handlePauseOrCancelDownload(m.id, 'paused')}
                         className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs flex items-center gap-1"
                       >
                         <Pause className="w-3.5 h-3.5" />
@@ -341,7 +397,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleCancelDownload(m.id)}
+                        onClick={() => handlePauseOrCancelDownload(m.id, 'cancelled')}
                         className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 text-xs flex items-center gap-1"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -472,7 +528,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
                 type="text"
                 value={settings.local_stt.cli_path ?? ''}
                 onChange={(e) => updateLocalStt({ cli_path: e.target.value || null })}
-                placeholder="C:\whisper\whisper-cli.exe"
+                placeholder={getWhisperCliPlaceholder()}
                 className="w-full px-3 py-2 rounded-lg echo-surface-elevated border text-sm font-mono"
               />
             </label>

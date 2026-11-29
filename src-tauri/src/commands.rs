@@ -445,7 +445,7 @@ fn validate_live_session_provider(
     {
         return Err(EchoError::Configuration {
             message: format!(
-                "Native Live Audio requires Cloud mode with Google Gemini Live. Hybrid/Offline Local STT (mode '{:?}', STT engine '{}') is coming in v0.3.0 / v0.4.0. Echo AI will not silently switch providers.",
+                "Native Live Audio requires Cloud mode with Google Gemini Live (current mode '{:?}', STT engine '{}'). Switch to Hybrid Mode in AI Providers to pair Local Whisper STT with any text LLM, or select Cloud Mode with Google Gemini Live. Echo AI will not silently switch providers.",
                 settings.processing_mode, settings.active_stt_engine
             ),
         });
@@ -464,7 +464,7 @@ fn validate_live_session_provider(
     if !caps.native_audio {
         return Err(EchoError::Configuration {
             message: format!(
-                "Provider '{}' ({}) does not support native real-time Live Audio. Native Live Audio requires Google Gemini Live (or Hybrid/Offline Local STT coming in v0.3.0 / v0.4.0). Echo AI will not silently switch providers.",
+                "Provider '{}' ({}) does not support native real-time Live Audio. Native Live Audio requires Google Gemini Live in Cloud mode, or switch to Hybrid Mode in AI Providers to use this provider with Local Whisper STT (Offline Mode is planned for v0.4.0). Echo AI will not silently switch providers.",
                 provider.name,
                 provider.kind.display_name()
             ),
@@ -539,7 +539,7 @@ fn model_status_to_dto(status: ModelStatus, db_sha256: Option<String>) -> LocalS
     }
 }
 
-fn build_hybrid_stt_provider(
+async fn build_hybrid_stt_provider(
     settings: &AppSettings,
     models_dir: &Path,
 ) -> echo_core::Result<Arc<dyn SpeechToTextProvider>> {
@@ -552,7 +552,7 @@ fn build_hybrid_stt_provider(
             let canonical_model_id = resolve_catalog_model_id(&settings.local_stt.model_id);
             let mgr = ModelManager::new(models_dir);
             let model_path = mgr.resolve_model_path(&canonical_model_id)?;
-            match std::fs::symlink_metadata(&model_path) {
+            match tokio::fs::symlink_metadata(&model_path).await {
                 Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
                 Ok(meta) if meta.file_type().is_symlink() => {
                     return Err(EchoError::Configuration {
@@ -580,6 +580,16 @@ fn build_hybrid_stt_provider(
                 .to_string(),
         }),
     }
+}
+
+fn enforce_text_query_privacy(settings: &AppSettings) -> echo_core::Result<()> {
+    if settings.processing_mode == ProcessingMode::Offline {
+        return Err(EchoError::Configuration {
+            message: "Offline Mode (100% Local STT + Local LLM via Ollama / LM Studio / llama.cpp) is planned for v0.4.0. Please select Cloud Mode or Hybrid Mode in AI Providers."
+                .to_string(),
+        });
+    }
+    Ok(())
 }
 
 fn enforce_screen_capture_privacy(settings: &AppSettings) -> echo_core::Result<()> {
@@ -993,6 +1003,8 @@ pub async fn start_live_session(
     state: State<'_, AppState>,
     on_event: Channel<LiveEvent>,
 ) -> Result<(), String> {
+    let start_guard = state.session_start_lock.lock().await;
+
     let peer_window: &'static str = if window.label() == "overlay" {
         "main"
     } else {
@@ -1009,8 +1021,15 @@ pub async fn start_live_session(
             }));
         }
         ProcessingMode::Hybrid => {
-            return start_hybrid_session_internal(app, state, settings, peer_window, on_event)
-                .await;
+            return start_hybrid_session_internal(
+                app,
+                state.clone(),
+                settings,
+                peer_window,
+                on_event,
+                start_guard,
+            )
+            .await;
         }
         ProcessingMode::Cloud => {}
     }
@@ -1078,8 +1097,14 @@ pub async fn start_live_session(
         db.create_session_with_provider(title, mode, model_id, ws_id, Some(provider_id_for_db))
     })
     .await
-    .map_err(|e| format!("DB task failed: {e}"))?
-    .map_err(err_str)?;
+    .map_err(|e| {
+        state.quota.record_session_end();
+        format!("DB task failed: {e}")
+    })?
+    .map_err(|e| {
+        state.quota.record_session_end();
+        err_str(e)
+    })?;
 
     {
         let mut sink_guard = state.latest_live_event_sink.lock().expect("sink lock");
@@ -1338,6 +1363,7 @@ async fn start_hybrid_session_internal(
     settings: AppSettings,
     peer_window: &'static str,
     on_event: Channel<LiveEvent>,
+    _start_guard: tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<(), String> {
     let llm_cfg = resolve_active_llm_provider(&state, &settings).await?;
     let llm_model = if !llm_cfg.default_model.trim().is_empty() {
@@ -1361,10 +1387,17 @@ async fn start_hybrid_session_internal(
 
     let bundle = ai_providers::build_provider_bundle(llm_cfg.clone(), secret).map_err(err_str)?;
     let models_dir = state.resolve_models_dir(&settings);
-    let stt = build_hybrid_stt_provider(&settings, &models_dir).map_err(err_str)?;
+    let stt = build_hybrid_stt_provider(&settings, &models_dir)
+        .await
+        .map_err(err_str)?;
 
     stop_audio_test(state.clone()).await?;
     stop_session_internal(&app, &state).await;
+
+    state
+        .quota
+        .record_provider_session_start(&llm_cfg, &llm_model)
+        .map_err(err_str)?;
 
     let workspace_summary = if let Some(ws_id) = settings.active_workspace_id.clone() {
         let kb = state.kb.clone();
@@ -1390,8 +1423,14 @@ async fn start_hybrid_session_internal(
         db.create_session_with_provider(title, mode, model_id, ws_id, Some(provider_id_for_db))
     })
     .await
-    .map_err(|e| format!("DB task failed: {e}"))?
-    .map_err(err_str)?;
+    .map_err(|e| {
+        state.quota.record_session_end();
+        format!("DB task failed: {e}")
+    })?
+    .map_err(|e| {
+        state.quota.record_session_end();
+        err_str(e)
+    })?;
 
     {
         let mut sink_guard = state.latest_live_event_sink.lock().expect("sink lock");
@@ -1730,6 +1769,7 @@ pub async fn resume_session(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn stop_session(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _start_guard = state.session_start_lock.lock().await;
     stop_session_internal(&app, &state).await;
     Ok(())
 }
@@ -1793,6 +1833,7 @@ pub async fn send_text_query(
 
     // Otherwise execute via the active multi-provider LLM adapter
     let settings = state.settings_snapshot();
+    enforce_text_query_privacy(&settings).map_err(err_str)?;
     let cfg = resolve_active_llm_provider(&state, &settings).await?;
     let model = if !cfg.default_model.trim().is_empty() {
         cfg.default_model.trim().to_string()
@@ -3492,7 +3533,8 @@ pub async fn test_local_stt(
                 }
             };
 
-            let model_exists = std::fs::symlink_metadata(&model_path)
+            let model_exists = tokio::fs::symlink_metadata(&model_path)
+                .await
                 .map(|m| m.is_file() && !m.file_type().is_symlink())
                 .unwrap_or(false);
             if !model_exists {
@@ -3732,7 +3774,8 @@ mod tests {
             assert!(matches!(err, EchoError::Configuration { .. }));
             let msg = err.to_string();
             assert!(msg.contains("Google Gemini Live"));
-            assert!(msg.contains("v0.3.0"));
+            assert!(msg.contains("Hybrid Mode"));
+            assert!(!msg.contains("coming in v0.3.0"));
         }
 
         let hybrid_settings = AppSettings {
@@ -3740,7 +3783,29 @@ mod tests {
             ..Default::default()
         };
         let err = validate_live_session_provider(&hybrid_settings, &gemini)
-            .expect_err("hybrid mode must be rejected until v0.3.0");
+            .expect_err("native Cloud Live Audio validation must reject Hybrid mode settings");
+        assert!(matches!(err, EchoError::Configuration { .. }));
+        assert!(err.to_string().contains("Hybrid Mode"));
+        assert!(!err.to_string().contains("coming in v0.3.0"));
+    }
+
+    #[test]
+    fn standalone_text_query_enforces_offline_mode() {
+        let cloud_settings = AppSettings::default();
+        assert!(enforce_text_query_privacy(&cloud_settings).is_ok());
+
+        let hybrid_settings = AppSettings {
+            processing_mode: ProcessingMode::Hybrid,
+            ..Default::default()
+        };
+        assert!(enforce_text_query_privacy(&hybrid_settings).is_ok());
+
+        let offline_settings = AppSettings {
+            processing_mode: ProcessingMode::Offline,
+            ..Default::default()
+        };
+        let err = enforce_text_query_privacy(&offline_settings)
+            .expect_err("Offline mode must block standalone cloud text queries");
         assert!(matches!(err, EchoError::Configuration { .. }));
     }
 
@@ -3788,14 +3853,15 @@ mod tests {
         assert!(matches!(offline_err, EchoError::Configuration { .. }));
     }
 
-    #[test]
-    fn build_hybrid_stt_provider_validates_backends_and_loopback() {
+    #[tokio::test]
+    async fn build_hybrid_stt_provider_validates_backends_and_loopback() {
         let tmp_models =
             std::env::temp_dir().join(format!("echo_hybrid_stt_test_{}", uuid::Uuid::new_v4()));
 
         // Default loopback WhisperServer succeeds.
         let settings = AppSettings::default();
         let stt = build_hybrid_stt_provider(&settings, &tmp_models)
+            .await
             .expect("loopback whisper-server should build");
         assert_eq!(stt.engine_id(), "whisper_server");
         assert!(stt.is_local());
@@ -3804,6 +3870,7 @@ mod tests {
         let mut remote_server = AppSettings::default();
         remote_server.local_stt.server_url = Some("https://stt.example.com".to_string());
         let remote_err = build_hybrid_stt_provider(&remote_server, &tmp_models)
+            .await
             .err()
             .expect("remote whisper-server URL must be rejected");
         assert!(matches!(remote_err, EchoError::Configuration { .. }));
@@ -3813,6 +3880,7 @@ mod tests {
         cli_settings.local_stt.backend = LocalSttBackendKind::WhisperCli;
         cli_settings.local_stt.cli_path = Some("whisper-cli".to_string());
         let cli_err = build_hybrid_stt_provider(&cli_settings, &tmp_models)
+            .await
             .err()
             .expect("missing model file must be rejected for whisper_cli");
         assert!(matches!(cli_err, EchoError::Configuration { .. }));
@@ -3821,6 +3889,7 @@ mod tests {
         let mut in_proc = AppSettings::default();
         in_proc.local_stt.backend = LocalSttBackendKind::WhisperInProcess;
         let in_proc_err = build_hybrid_stt_provider(&in_proc, &tmp_models)
+            .await
             .err()
             .expect("whisper_in_process must return clear error in v0.3.0");
         assert!(matches!(in_proc_err, EchoError::Configuration { .. }));

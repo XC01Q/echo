@@ -266,11 +266,35 @@ export function isLoopbackUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   try {
     const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (parsed.username || parsed.password) {
+      return false;
+    }
     const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
     return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
   } catch {
     return false;
   }
+}
+
+export function getWhisperCliPlaceholder(platformHint?: string): string {
+  const hint =
+    platformHint ??
+    (typeof navigator !== 'undefined'
+      ? `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`
+      : '');
+  if (/windows|\bwin(32|64)\b/i.test(hint)) {
+    return 'C:\\whisper\\whisper-cli.exe';
+  }
+  if (/macintosh|mac os|darwin|\bmac/i.test(hint)) {
+    return '/opt/homebrew/bin/whisper-cli';
+  }
+  if (/linux|x11|wayland/i.test(hint)) {
+    return '/usr/local/bin/whisper-cli';
+  }
+  return 'whisper-cli';
 }
 
 export function canUseLocalFreePricing(
@@ -421,11 +445,11 @@ export function canSendImagesInCurrentMode(
 
 const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
   {
-    id: 'tiny-q5_1',
+    id: 'ggml-tiny-q5_1',
     filename: 'ggml-tiny-q5_1.bin',
     display_name: 'Whisper Tiny (Q5_1)',
-    size_bytes: 32_200_000,
-    ram_required_mb: 273,
+    size_bytes: 32_152_673,
+    ram_required_mb: 125,
     languages: ['auto', 'en', 'uk', 'ru'],
     license: 'MIT',
     recommended: false,
@@ -436,11 +460,11 @@ const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
     sha256: '818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7',
   },
   {
-    id: 'base-q5_1',
+    id: 'ggml-base-q5_1',
     filename: 'ggml-base-q5_1.bin',
     display_name: 'Whisper Base (Q5_1)',
-    size_bytes: 59_700_000,
-    ram_required_mb: 388,
+    size_bytes: 59_707_625,
+    ram_required_mb: 210,
     languages: ['auto', 'en', 'uk', 'ru'],
     license: 'MIT',
     recommended: false,
@@ -448,14 +472,14 @@ const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
     installed_path: null,
     installed_bytes: null,
     download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin',
-    sha256: 'a3733eda680ef76256db5fc5dd9de8629e62c5e7c9c2c6b0e57f4e9938e5f9c2',
+    sha256: '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898',
   },
   {
-    id: 'small-q5_1',
+    id: 'ggml-small-q5_1',
     filename: 'ggml-small-q5_1.bin',
     display_name: 'Whisper Small (Q5_1)',
-    size_bytes: 190_000_000,
-    ram_required_mb: 852,
+    size_bytes: 190_085_487,
+    ram_required_mb: 520,
     languages: ['auto', 'en', 'uk', 'ru'],
     license: 'MIT',
     recommended: false,
@@ -463,14 +487,14 @@ const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
     installed_path: null,
     installed_bytes: null,
     download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
-    sha256: 'ae85e4a935d7a567bd102fe55afc167595de63868b382f8be4c772e9f0f7a8b1',
+    sha256: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb',
   },
   {
-    id: 'medium-q5_0',
+    id: 'ggml-medium-q5_0',
     filename: 'ggml-medium-q5_0.bin',
     display_name: 'Whisper Medium (Q5_0)',
-    size_bytes: 539_000_000,
-    ram_required_mb: 2100,
+    size_bytes: 539_212_467,
+    ram_required_mb: 1300,
     languages: ['auto', 'en', 'uk', 'ru'],
     license: 'MIT',
     recommended: false,
@@ -478,14 +502,14 @@ const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
     installed_path: null,
     installed_bytes: null,
     download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin',
-    sha256: '19fea4b380c3a618ec4723c3aaf2eb785ffba0d0a0c42a31c97b044a75e8e1b6',
+    sha256: '19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f',
   },
   {
-    id: 'large-v3-turbo-q5_0',
+    id: 'ggml-large-v3-turbo-q5_0',
     filename: 'ggml-large-v3-turbo-q5_0.bin',
     display_name: 'Whisper Large v3 Turbo (Q5_0)',
-    size_bytes: 574_000_000,
-    ram_required_mb: 2200,
+    size_bytes: 574_041_195,
+    ram_required_mb: 1400,
     languages: ['auto', 'en', 'uk', 'ru'],
     license: 'MIT',
     recommended: true,
@@ -496,11 +520,26 @@ const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
     sha256: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2',
   },
   {
-    id: 'large-v3-q5_0',
+    id: 'ggml-large-v3-turbo-q8_0',
+    filename: 'ggml-large-v3-turbo-q8_0.bin',
+    display_name: 'Whisper Large v3 Turbo (Q8_0)',
+    size_bytes: 874_188_075,
+    ram_required_mb: 1900,
+    languages: ['auto', 'en', 'uk', 'ru'],
+    license: 'MIT',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin',
+    sha256: '317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1',
+  },
+  {
+    id: 'ggml-large-v3-q5_0',
     filename: 'ggml-large-v3-q5_0.bin',
     display_name: 'Whisper Large v3 (Q5_0)',
-    size_bytes: 1_080_000_000,
-    ram_required_mb: 3800,
+    size_bytes: 1_081_140_203,
+    ram_required_mb: 2200,
     languages: ['auto', 'en', 'uk', 'ru'],
     license: 'MIT',
     recommended: false,

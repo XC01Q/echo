@@ -391,10 +391,10 @@ impl HybridSessionManager {
                         }
                         Some(HybridCommand::Resume) => {
                             paused = false;
-                            let next = if active_llm.is_some() {
-                                SessionState::Processing
-                            } else {
-                                SessionState::Listening
+                            let next = match active_llm.as_ref() {
+                                Some(turn) if turn.first_token_emitted => SessionState::Responding,
+                                Some(_) => SessionState::Processing,
+                                None => SessionState::Listening,
                             };
                             fsm.transition(next, None, &event_tx).await;
                         }
@@ -2058,5 +2058,96 @@ mod tests {
         );
         assert_eq!(coalesced[1].role, ChatRole::Assistant);
         assert_eq!(coalesced[1].parts, vec![ChatPart::Text("Answer.".into())]);
+    }
+
+    #[tokio::test]
+    async fn resume_during_active_llm_turn_transitions_to_responding_and_completes() {
+        let stt = Arc::new(MockLocalStt::fixed("", None::<String>));
+        let llm = Arc::new(MockTextLlm::from_behaviors(vec![
+            MockLlmBehavior::StreamChunks {
+                chunks: vec![
+                    "Part-1 ".into(),
+                    "Part-2 ".into(),
+                    "Part-3 ".into(),
+                    "Part-4".into(),
+                ],
+                delay_per_chunk_ms: 80,
+                usage: UsageMetadata {
+                    prompt_tokens: 8,
+                    response_tokens: 4,
+                    total_tokens: 12,
+                    estimated_cost_usd: None,
+                    is_local_estimate: true,
+                },
+            },
+        ]));
+
+        let cfg = HybridSessionConfig::new(
+            fast_hybrid_settings(AppMode::AutoAnswer),
+            stt,
+            llm,
+            "gpt-4o-mini",
+        );
+
+        let (_audio_tx, audio_rx) = mpsc::channel(16);
+        let (event_tx, mut event_rx) = mpsc::channel(64);
+        let cancel = CancellationToken::new();
+
+        let handle = HybridSessionManager::start(cfg, audio_rx, event_tx, cancel);
+        assert!(handle.send_text("Long streaming question?".into()).await);
+
+        // Wait until first delta arrives (first_token_emitted = true, state = Responding).
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await
+        {
+            if let LiveEvent::OutputTranscriptDelta { delta, .. } = ev {
+                assert_eq!(delta, "Part-1 ");
+                break;
+            }
+        }
+
+        // Pause mid-stream, confirm Paused, then immediately Resume while active_llm is still streaming.
+        assert!(handle.pause().await);
+        let mut saw_paused = false;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(2), event_rx.recv()).await
+        {
+            if matches!(
+                ev,
+                LiveEvent::StateChanged {
+                    state: SessionState::Paused,
+                    ..
+                }
+            ) {
+                saw_paused = true;
+                break;
+            }
+        }
+        assert!(saw_paused, "expected Paused state transition");
+
+        assert!(handle.resume().await);
+        let mut saw_resumed_responding = false;
+        let mut completed = None;
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(3), event_rx.recv()).await
+        {
+            match ev {
+                LiveEvent::StateChanged {
+                    state: SessionState::Responding,
+                    ..
+                } => {
+                    saw_resumed_responding = true;
+                }
+                LiveEvent::OutputTurnComplete { full_text, .. } => {
+                    completed = Some(full_text);
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        handle.stop().await;
+        assert!(
+            saw_resumed_responding,
+            "resuming an active streaming LLM turn must transition Paused -> Responding"
+        );
+        assert_eq!(completed.as_deref(), Some("Part-1 Part-2 Part-3 Part-4"));
     }
 }

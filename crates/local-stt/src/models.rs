@@ -2,7 +2,7 @@ use crate::whisper::ensure_rustls_provider;
 use diagnostics::redact_secrets;
 use echo_core::{EchoError, Result};
 use futures_util::StreamExt;
-use reqwest::header::RANGE;
+use reqwest::header::{CONTENT_RANGE, RANGE};
 use reqwest::{Client, StatusCode, redirect};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
@@ -17,6 +17,8 @@ const MAX_DOWNLOAD_REDIRECTS: usize = 5;
 const DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 15;
 const DOWNLOAD_READ_TIMEOUT_SECS: u64 = 60;
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_DOWNLOAD_BYTES: u64 = 2_684_354_560; // 2.5 GiB hard cap
+const MAX_IMPORT_BYTES: u64 = 4_294_967_296; // 4 GiB hard cap
 
 /// Metadata for a curated official `ggerganov/whisper.cpp` GGML model or user-imported `.bin` model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,85 +75,99 @@ impl WhisperModelCatalog {
                 id: "ggml-tiny-q5_1".to_string(),
                 display_name: "Whisper Tiny (Q5_1 — Fastest)".to_string(),
                 filename: "ggml-tiny-q5_1.bin".to_string(),
-                size_bytes: 32_200_000,
+                size_bytes: 32_152_673,
                 ram_required_mb: 125,
                 languages: multilingual(),
                 license: MODEL_LICENSE.to_string(),
                 recommended: false,
                 download_url: format!("{HF_BASE_URL}/ggml-tiny-q5_1.bin"),
-                sha256: None,
+                sha256: Some(
+                    "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7".to_string(),
+                ),
             },
             WhisperModelInfo {
                 id: "ggml-base-q5_1".to_string(),
                 display_name: "Whisper Base (Q5_1 — Lightweight)".to_string(),
                 filename: "ggml-base-q5_1.bin".to_string(),
-                size_bytes: 59_700_000,
+                size_bytes: 59_707_625,
                 ram_required_mb: 210,
                 languages: multilingual(),
                 license: MODEL_LICENSE.to_string(),
                 recommended: false,
                 download_url: format!("{HF_BASE_URL}/ggml-base-q5_1.bin"),
-                sha256: None,
+                sha256: Some(
+                    "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898".to_string(),
+                ),
             },
             WhisperModelInfo {
                 id: "ggml-small-q5_1".to_string(),
                 display_name: "Whisper Small (Q5_1 — Balanced)".to_string(),
                 filename: "ggml-small-q5_1.bin".to_string(),
-                size_bytes: 190_100_000,
+                size_bytes: 190_085_487,
                 ram_required_mb: 520,
                 languages: multilingual(),
                 license: MODEL_LICENSE.to_string(),
                 recommended: false,
                 download_url: format!("{HF_BASE_URL}/ggml-small-q5_1.bin"),
-                sha256: None,
+                sha256: Some(
+                    "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb".to_string(),
+                ),
             },
             WhisperModelInfo {
                 id: "ggml-medium-q5_0".to_string(),
                 display_name: "Whisper Medium (Q5_0 — High Accuracy)".to_string(),
                 filename: "ggml-medium-q5_0.bin".to_string(),
-                size_bytes: 539_200_000,
+                size_bytes: 539_212_467,
                 ram_required_mb: 1_300,
                 languages: multilingual(),
                 license: MODEL_LICENSE.to_string(),
                 recommended: false,
                 download_url: format!("{HF_BASE_URL}/ggml-medium-q5_0.bin"),
-                sha256: None,
+                sha256: Some(
+                    "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f".to_string(),
+                ),
             },
             WhisperModelInfo {
                 id: "ggml-large-v3-turbo-q5_0".to_string(),
                 display_name: "Whisper Large v3 Turbo (Q5_0 — Recommended EN/UK/RU)".to_string(),
                 filename: "ggml-large-v3-turbo-q5_0.bin".to_string(),
-                size_bytes: 574_000_000,
+                size_bytes: 574_041_195,
                 ram_required_mb: 1_400,
                 languages: multilingual(),
                 license: MODEL_LICENSE.to_string(),
                 recommended: true,
                 download_url: format!("{HF_BASE_URL}/ggml-large-v3-turbo-q5_0.bin"),
-                sha256: None,
+                sha256: Some(
+                    "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2".to_string(),
+                ),
             },
             WhisperModelInfo {
                 id: "ggml-large-v3-turbo-q8_0".to_string(),
                 display_name: "Whisper Large v3 Turbo (Q8_0 — High Fidelity)".to_string(),
                 filename: "ggml-large-v3-turbo-q8_0.bin".to_string(),
-                size_bytes: 874_000_000,
+                size_bytes: 874_188_075,
                 ram_required_mb: 1_900,
                 languages: multilingual(),
                 license: MODEL_LICENSE.to_string(),
                 recommended: false,
                 download_url: format!("{HF_BASE_URL}/ggml-large-v3-turbo-q8_0.bin"),
-                sha256: None,
+                sha256: Some(
+                    "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1".to_string(),
+                ),
             },
             WhisperModelInfo {
                 id: "ggml-large-v3-q5_0".to_string(),
                 display_name: "Whisper Large v3 (Q5_0 — Maximum Accuracy)".to_string(),
                 filename: "ggml-large-v3-q5_0.bin".to_string(),
-                size_bytes: 1_080_000_000,
+                size_bytes: 1_081_140_203,
                 ram_required_mb: 2_200,
                 languages: multilingual(),
                 license: MODEL_LICENSE.to_string(),
                 recommended: false,
                 download_url: format!("{HF_BASE_URL}/ggml-large-v3-q5_0.bin"),
-                sha256: None,
+                sha256: Some(
+                    "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1".to_string(),
+                ),
             },
         ]
     }
@@ -404,6 +420,14 @@ impl ModelManager {
             });
         }
 
+        let max_allowed_bytes = if info.size_bytes > 0 {
+            info.size_bytes
+                .saturating_add(info.size_bytes.div_ceil(20))
+                .min(MAX_DOWNLOAD_BYTES)
+        } else {
+            MAX_DOWNLOAD_BYTES
+        };
+
         if cancel.is_cancelled() {
             return Err(EchoError::Network {
                 message: "Model download cancelled.".to_string(),
@@ -430,7 +454,19 @@ impl ModelManager {
                     message: "Refusing to write to symlinked .part file.".to_string(),
                 });
             }
-            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(meta) if meta.is_file() => {
+                if meta.len() > max_allowed_bytes {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    return Err(EchoError::Protocol {
+                        message: format!(
+                            "Partial download for '{}' ({} bytes) exceeds maximum allowed size ({max_allowed_bytes} bytes).",
+                            info.id,
+                            meta.len()
+                        ),
+                    });
+                }
+                meta.len()
+            }
             _ => 0,
         };
 
@@ -492,11 +528,100 @@ impl ModelManager {
             });
         }
 
-        let resumed = status == StatusCode::PARTIAL_CONTENT && existing_bytes > 0;
+        let (resumed, content_range_total) = if status == StatusCode::PARTIAL_CONTENT {
+            if existing_bytes == 0 {
+                return Err(EchoError::Protocol {
+                    message: format!(
+                        "Unexpected HTTP 206 Partial Content for '{}' without a Range request.",
+                        info.id
+                    ),
+                });
+            }
+            let content_range_raw = response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| EchoError::Protocol {
+                    message: format!(
+                        "HTTP 206 Partial Content response for '{}' missing valid Content-Range header.",
+                        info.id
+                    ),
+                })?;
+            let (range_start, range_end, range_total) = parse_content_range(content_range_raw)
+                .ok_or_else(|| EchoError::Protocol {
+                    message: format!(
+                        "Invalid Content-Range header '{content_range_raw}' for '{}'.",
+                        info.id
+                    ),
+                })?;
+            if range_start != existing_bytes {
+                return Err(EchoError::Protocol {
+                    message: format!(
+                        "Content-Range start ({range_start}) does not match partial file offset ({existing_bytes}) for '{}'.",
+                        info.id
+                    ),
+                });
+            }
+            let range_len = range_end - range_start + 1;
+            if let Some(total) = range_total
+                && total > max_allowed_bytes
+            {
+                return Err(EchoError::Protocol {
+                    message: format!(
+                        "Model '{}' total size ({total} bytes) exceeds maximum allowed size ({max_allowed_bytes} bytes).",
+                        info.id
+                    ),
+                });
+            }
+            if existing_bytes
+                .checked_add(range_len)
+                .is_none_or(|n| n > max_allowed_bytes)
+            {
+                return Err(EchoError::Protocol {
+                    message: format!(
+                        "Resumed download for '{}' exceeds maximum allowed size ({max_allowed_bytes} bytes).",
+                        info.id
+                    ),
+                });
+            }
+            if let Some(cl) = response.content_length()
+                && cl != range_len
+            {
+                return Err(EchoError::Protocol {
+                    message: format!(
+                        "Content-Length ({cl}) does not match Content-Range length ({range_len}) for '{}'.",
+                        info.id
+                    ),
+                });
+            }
+            (true, range_total)
+        } else {
+            (false, None)
+        };
+
+        if let Some(cl) = response.content_length() {
+            let projected = if resumed {
+                existing_bytes.checked_add(cl)
+            } else {
+                Some(cl)
+            };
+            if projected.is_none_or(|total| total > max_allowed_bytes) {
+                return Err(EchoError::Protocol {
+                    message: format!(
+                        "Model download for '{}' Content-Length exceeds maximum allowed size ({max_allowed_bytes} bytes).",
+                        info.id
+                    ),
+                });
+            }
+        }
+
         let mut downloaded_bytes = if resumed { existing_bytes } else { 0 };
-        let total_bytes = response
-            .content_length()
-            .map(|cl| if resumed { existing_bytes + cl } else { cl })
+        let total_bytes = content_range_total
+            .or_else(|| {
+                response
+                    .content_length()
+                    .map(|cl| if resumed { existing_bytes + cl } else { cl })
+            })
             .or(if info.size_bytes > 0 {
                 Some(info.size_bytes)
             } else {
@@ -554,13 +679,27 @@ impl ModelManager {
                 recoverable: true,
             })?;
 
+            let Some(next_downloaded) = downloaded_bytes
+                .checked_add(chunk.len() as u64)
+                .filter(|&n| n <= max_allowed_bytes)
+            else {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(EchoError::Protocol {
+                    message: format!(
+                        "Model download for '{}' exceeded maximum allowed size ({max_allowed_bytes} bytes).",
+                        info.id
+                    ),
+                });
+            };
+
             file.write_all(&chunk)
                 .await
                 .map_err(|e| EchoError::Storage {
                     message: format!("Failed writing model chunk to disk: {e}"),
                 })?;
 
-            downloaded_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
+            downloaded_bytes = next_downloaded;
             emit_progress(
                 &mut progress_cb,
                 &info.id,
@@ -647,11 +786,7 @@ impl ModelManager {
                 message: "Model import path must refer to a regular .bin file.".to_string(),
             });
         }
-        if meta.len() == 0 {
-            return Err(EchoError::Configuration {
-                message: "Refusing to import empty (0-byte) model file.".to_string(),
-            });
-        }
+        validate_import_size(meta.len())?;
 
         let filename = source_path
             .file_name()
@@ -847,32 +982,84 @@ fn is_safe_bin_filename(filename: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+fn validate_import_size(len: u64) -> Result<()> {
+    if len == 0 {
+        return Err(EchoError::Configuration {
+            message: "Refusing to import empty (0-byte) model file.".to_string(),
+        });
+    }
+    if len > MAX_IMPORT_BYTES {
+        return Err(EchoError::Configuration {
+            message: format!(
+                "Refusing to import model file exceeding maximum allowed size of 4 GiB ({len} bytes)."
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn parse_content_range(header_val: &str) -> Option<(u64, u64, Option<u64>)> {
+    let trimmed = header_val.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes ") {
+        return None;
+    }
+    let rest = trimmed[6..].trim();
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_str, end_str) = range_part.split_once('-')?;
+    let start: u64 = start_str.trim().parse().ok()?;
+    let end: u64 = end_str.trim().parse().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = if total_part.trim() == "*" {
+        None
+    } else {
+        let t: u64 = total_part.trim().parse().ok()?;
+        if end >= t {
+            return None;
+        }
+        Some(t)
+    };
+    Some((start, end, total))
+}
+
 async fn atomic_replace_file(src: &Path, dst: &Path) -> Result<()> {
     match tokio::fs::rename(src, dst).await {
         Ok(()) => Ok(()),
         Err(first_err) => {
-            // On Windows, `rename` fails if destination already exists; remove destination and retry.
-            if dst.exists() {
-                tokio::fs::remove_file(dst)
-                    .await
-                    .map_err(|e| EchoError::Storage {
-                        message: format!(
-                            "Failed to replace existing model file '{}': {e}",
-                            dst.display()
-                        ),
-                    })?;
-                tokio::fs::rename(src, dst)
-                    .await
-                    .map_err(|e| EchoError::Storage {
-                        message: format!("Failed to finalize model file '{}': {e}", dst.display()),
-                    })
-            } else {
-                Err(EchoError::Storage {
+            // On Windows, `rename` fails if destination already exists; inspect via symlink_metadata
+            // so we neither block the async runtime nor follow a pre-existing symlink.
+            match tokio::fs::symlink_metadata(dst).await {
+                Ok(dst_meta) if dst_meta.file_type().is_symlink() => Err(EchoError::Storage {
+                    message: format!(
+                        "Refusing to overwrite symlinked model file '{}'.",
+                        dst.display()
+                    ),
+                }),
+                Ok(_) => {
+                    tokio::fs::remove_file(dst)
+                        .await
+                        .map_err(|e| EchoError::Storage {
+                            message: format!(
+                                "Failed to replace existing model file '{}': {e}",
+                                dst.display()
+                            ),
+                        })?;
+                    tokio::fs::rename(src, dst)
+                        .await
+                        .map_err(|e| EchoError::Storage {
+                            message: format!(
+                                "Failed to finalize model file '{}': {e}",
+                                dst.display()
+                            ),
+                        })
+                }
+                Err(_) => Err(EchoError::Storage {
                     message: format!(
                         "Failed to finalize model file '{}': {first_err}",
                         dst.display()
                     ),
-                })
+                }),
             }
         }
     }
@@ -1168,6 +1355,12 @@ mod tests {
             assert_eq!(m.license, "MIT (OpenAI Whisper / whisper.cpp)");
             assert!(m.filename.ends_with(".bin"));
             assert!(validate_model_download_url(&m.download_url).is_ok());
+            let sha = m
+                .sha256
+                .as_deref()
+                .expect("official catalog model must have verified sha256");
+            assert_eq!(sha.len(), 64);
+            assert!(sha.chars().all(|c| c.is_ascii_hexdigit()));
         }
         let rec = WhisperModelCatalog::recommended();
         assert_eq!(rec.id, "ggml-large-v3-turbo-q5_0");
@@ -1396,6 +1589,81 @@ mod tests {
         assert!(err.to_string().contains("SHA-256 verification failed"));
         assert!(!dir.join("ggml-tiny-q5_1.bin").exists());
         assert!(!dir.join("ggml-tiny-q5_1.bin.part").exists());
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn import_size_validation_enforces_4gib_cap() {
+        assert!(validate_import_size(0).is_err());
+        assert!(validate_import_size(1).is_ok());
+        assert!(validate_import_size(MAX_IMPORT_BYTES).is_ok());
+        assert!(validate_import_size(MAX_IMPORT_BYTES + 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn download_model_rejects_oversized_payload_and_bad_content_range() {
+        let dir = temp_models_dir();
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let mgr = ModelManager::new(&dir);
+
+        // 1. Oversized streaming payload (no Content-Length) exceeds size_bytes + 5%.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let body = vec![b'A'; 200];
+            let header = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let mut info = WhisperModelCatalog::find("ggml-tiny-q5_1").unwrap();
+        info.size_bytes = 100; // max_allowed = 105
+        info.sha256 = None;
+        let err = mgr
+            .download_model_from_loopback_for_test(
+                &info,
+                &format!("http://{addr}/ggml-tiny-q5_1.bin"),
+                |_| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(err.to_string().contains("exceeded maximum allowed size"));
+        assert!(!dir.join("ggml-tiny-q5_1.bin.part").exists());
+
+        // 2. 206 Partial Content with mismatched Content-Range offset is rejected.
+        let part_file = dir.join("ggml-tiny-q5_1.bin.part");
+        tokio::fs::write(&part_file, b"0123456789").await.unwrap();
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let (mut socket, _) = listener2.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let header = "HTTP/1.1 206 Partial Content\r\nContent-Length: 10\r\nContent-Range: bytes 0-9/20\r\nConnection: close\r\n\r\n";
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(b"0123456789").await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let err2 = mgr
+            .download_model_from_loopback_for_test(
+                &info,
+                &format!("http://{addr2}/ggml-tiny-q5_1.bin"),
+                |_| {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        server2.await.unwrap();
+        assert!(err2.to_string().contains("Content-Range start"));
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }

@@ -218,6 +218,7 @@ pub fn run() {
                 diagnostics,
                 settings: Arc::new(Mutex::new(settings)),
                 active_session: Arc::new(AsyncMutex::new(None)),
+                session_start_lock: Arc::new(AsyncMutex::new(())),
                 audio_test: Arc::new(AsyncMutex::new(None)),
                 model_downloads: Arc::new(AsyncMutex::new(HashMap::new())),
                 latest_live_event_sink: Arc::new(Mutex::new(None)),

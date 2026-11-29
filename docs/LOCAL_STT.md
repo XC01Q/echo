@@ -60,18 +60,20 @@ Echo AI's `WhisperModelCatalog` curates 7 official multilingual GGML `.bin` mode
 
 ### Allowlisted Downloads & Resumption
 - `validate_model_download_url` strictly requires `https://` and permits **only** `huggingface.co` and `*.hf.co` (including HuggingFace CDN/LFS subdomains), with up to 5 validated redirects.
-- Downloads write to a `.part` file and support HTTP `Range` resumption if interrupted, then atomically rename to the final `.bin` path.
+- Downloads write to a `.part` file and support HTTP `Range` resumption with strict `206 Partial Content` `Content-Range` and `Content-Length` offset validation, then atomically rename to the final `.bin` path.
+- Downloads enforce an upper byte limit of `info.size_bytes + 5%` (hard-capped at `2.5 GiB` / `2,684,354,560` bytes) to prevent unbounded disk exhaustion.
 
 ### SHA-256 Verification (`Sha256Hasher`)
 - Echo AI includes a built-in pure-Rust `Sha256Hasher` (`sha256_file_hex`) in `crates/local-stt/src/models.rs`.
-- `ModelManager::download_model` verifies SHA-256 automatically only when a catalog entry specifies a known `sha256` (removing corrupted `.part` files on mismatch). In `v0.3.0`, all 7 built-in catalog entries set `sha256: None`, so there is no UI SHA-256 verify button in `LocalModelsView`; if you want to verify a downloaded `.bin` file manually, compare its hash against the checksum published on the Hugging Face model page:
+- All 7 built-in catalog entries in `WhisperModelCatalog::builtin()` ship with verified official `ggerganov/whisper.cpp` HuggingFace Git-LFS SHA-256 digests, so `ModelManager::download_model` automatically verifies the downloaded `.part` file before committing the final `.bin` (removing corrupted `.part` files on mismatch).
+- For manually imported `.bin` files (where `sha256` is user-supplied or omitted), you can verify the digest yourself before importing:
   - Windows (PowerShell): `certutil -hashfile <file>.bin SHA256` (or `Get-FileHash <file>.bin -Algorithm SHA256`)
   - Linux: `sha256sum <file>.bin`
 
 ### Manual `.bin` Model Import Rules
 If you already have a GGML `.bin` file on disk, you can import it via **Local Models** → **Import Model**. `ModelManager::import_local_model` enforces the following safety checks:
 1. Source path must be non-empty and must **not** contain `..` parent-directory traversal segments.
-2. Source must be a regular, non-empty (`> 0` bytes) file—**symlinks are rejected** (both at source and destination).
+2. Source must be a regular, non-empty file within the `4 GiB` (`4,294,967,296` bytes) maximum import cap—**symlinks are rejected** (both at source and destination).
 3. Filename must be a safe `.bin` filename (`is_safe_bin_filename`).
 4. Imported files are copied via a `.part` staging file and atomically placed into `models_dir`, and recorded in the `local_models` SQLite table (`v3_hybrid_stt` migration).
 
