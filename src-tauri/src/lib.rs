@@ -179,6 +179,9 @@ pub fn run() {
             if let Ok(Some(saved_usage)) = db.load_usage() {
                 quota.restore_from_snapshot(saved_usage);
             }
+            if let Ok(provider_usage) = db.list_provider_usage() {
+                quota.restore_provider_usage(provider_usage);
+            }
 
             let secrets = KeyringSecretStore::default();
             let diagnostics = DiagnosticsEngine::default();
@@ -266,6 +269,13 @@ pub fn run() {
             commands::run_connection_test,
             commands::toggle_overlay,
             commands::update_overlay_settings,
+            commands::list_providers,
+            commands::save_provider,
+            commands::delete_provider,
+            commands::set_provider_enabled,
+            commands::test_provider_connection,
+            commands::discover_provider_models,
+            commands::get_provider_usage,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Echo AI Tauri application");

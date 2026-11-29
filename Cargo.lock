@@ -29,6 +29,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-providers"
+version = "0.1.1"
+dependencies = [
+ "async-trait",
+ "diagnostics",
+ "echo-core",
+ "futures-util",
+ "gemini-client",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "alloc-no-stdlib"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1277,6 +1296,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "echo-ai"
 version = "0.1.1"
 dependencies = [
+ "ai-providers",
  "async-trait",
  "audio-engine",
  "audio-linux",
@@ -1312,9 +1332,11 @@ version = "0.1.1"
 dependencies = [
  "async-trait",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]
@@ -3037,6 +3059,7 @@ dependencies = [
 name = "mock-server"
 version = "0.1.1"
 dependencies = [
+ "ai-providers",
  "echo-core",
  "futures-util",
  "gemini-client",

@@ -147,6 +147,7 @@ impl GeminiRestClient {
     ) -> Result<Self> {
         crate::ensure_rustls_provider();
         let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
             .build()
@@ -368,7 +369,12 @@ impl GeminiRestClient {
 
     fn classify_http_error(&self, status: StatusCode, body: &str) -> EchoError {
         let clean = redact_secrets(body, Some(self.api_key.expose()));
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        if status.is_redirection() {
+            EchoError::Network {
+                message: format!("HTTP {status}: HTTP redirects are blocked to protect API keys"),
+                recoverable: false,
+            }
+        } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             EchoError::Authentication {
                 message: format!("HTTP {status}: {clean}"),
             }
@@ -403,5 +409,26 @@ mod tests {
         assert!(validate_url_segment("gemini?key=1", "model").is_err());
         assert!(validate_url_segment("foo/bar", "file").is_err());
         assert!(validate_url_segment("", "file").is_err());
+    }
+
+    #[test]
+    fn classifies_http_redirects_as_blocked_non_recoverable() {
+        let client = GeminiRestClient::with_base_url(
+            "AIzaSyTestKey1234567890abcdef123456",
+            "https://generativelanguage.googleapis.com/v1beta",
+            "https://generativelanguage.googleapis.com/upload/v1beta",
+        )
+        .unwrap();
+        let err = client.classify_http_error(StatusCode::FOUND, "redirect");
+        match err {
+            EchoError::Network {
+                message,
+                recoverable,
+            } => {
+                assert!(!recoverable);
+                assert!(message.contains("redirects are blocked"));
+            }
+            other => panic!("expected Network error for redirect, got {other:?}"),
+        }
     }
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, Trash2 } from 'lucide-react';
+import { KeyRound, Shield, Trash2 } from 'lucide-react';
 import type { TranslationDict } from '../i18n';
-import { echoApi } from '../lib/tauri';
+import { canProviderUseVision, echoApi } from '../lib/tauri';
 import type {
   AnswerProfile,
   ApiKeyStatus,
@@ -11,13 +11,16 @@ import type {
   AudioProcessInfo,
   BillingTier,
   LanguagePreference,
+  ProviderSummary,
   ThemeMode,
   UiLanguage,
 } from '../types/echo';
+import { CapabilityBadges } from './ProvidersView';
 
 interface SettingsViewProps {
   settings: AppSettings;
   keyStatus: ApiKeyStatus;
+  providers: ProviderSummary[];
   t: TranslationDict;
   onUpdateSettings: (next: AppSettings) => Promise<void>;
   onKeyStatusChange: (status: ApiKeyStatus) => void;
@@ -26,10 +29,25 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   keyStatus,
+  providers,
   t,
   onUpdateSettings,
   onKeyStatusChange,
 }) => {
+  const activeLlmProvider =
+    providers.find((p) => p.config.id === settings.active_llm_provider_id) ??
+    providers.find((p) => p.config.id === 'default-gemini') ??
+    null;
+  const activeVisionProvider =
+    providers.find((p) => p.config.id === settings.active_vision_provider_id) ??
+    activeLlmProvider;
+  const visionSupported = canProviderUseVision(activeVisionProvider);
+  const privacyBadge =
+    settings.processing_mode === 'offline'
+      ? t.providers.privacyOfflineBadge
+      : settings.processing_mode === 'hybrid'
+        ? t.providers.privacyHybridBadge
+        : t.providers.privacyCloudBadge;
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
@@ -349,11 +367,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       <section className="echo-surface border rounded-xl p-5 space-y-3">
-        <h2 className="font-semibold">{t.settings.screenSection} & {t.settings.privacySection}</h2>
-        <label className="flex items-center gap-2 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">{t.settings.screenSection} & {t.settings.privacySection}</h2>
+          <span className="text-xs px-2.5 py-1 rounded-full echo-surface-elevated border flex items-center gap-1.5">
+            <Shield className="w-3.5 h-3.5 text-emerald-400" />
+            {privacyBadge}
+          </span>
+        </div>
+        {activeLlmProvider && (
+          <div className="space-y-1.5">
+            <div className="text-xs echo-text-muted">
+              {t.providers.llmProvider}: {activeLlmProvider.config.name} ({activeLlmProvider.config.default_model})
+            </div>
+            <CapabilityBadges capabilities={activeLlmProvider.capabilities} t={t} />
+          </div>
+        )}
+        <label className={`flex items-center gap-2 text-sm ${!visionSupported ? 'opacity-50' : ''}`}>
           <input
             type="checkbox"
-            checked={settings.screen_capture.enabled}
+            disabled={!visionSupported}
+            checked={visionSupported && settings.screen_capture.enabled}
             onChange={(e) =>
               update({ screen_capture: { ...settings.screen_capture, enabled: e.target.checked } })
             }
@@ -361,6 +394,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           />
           {t.settings.screenEnabled}
         </label>
+        {!visionSupported && (
+          <div className="text-xs text-amber-300">{t.providers.visionDisabledHint}</div>
+        )}
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"

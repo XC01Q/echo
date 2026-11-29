@@ -1,4 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
+
+pub mod providers_mock;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;

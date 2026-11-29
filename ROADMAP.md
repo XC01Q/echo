@@ -1,51 +1,50 @@
 # Echo AI — Roadmap
 
 > [!NOTE]
-> Everything beyond `v0.1.0` in this document represents **planned future work** and architectural direction—not committed release dates or guaranteed features.
+> Everything beyond the current implemented milestone represents **planned future work** and architectural direction—not committed release dates or guaranteed features.
 
 ---
 
-## `v0.1.0` — First Public Release *(Current)*
+## `v0.1.0` & `v0.1.1` — Foundation & Security Hardening *(Completed)*
 - Multi-crate Rust + Tauri 2 + React 19 desktop architecture
 - Official Google Gemini Live API (`gemini-3.8-live`) WebSocket client with `outputAudioTranscription`, `goAway` preemption, and `sessionResumption`
 - Windows 11 x64 WASAPI loopback, microphone, soft-clipped `CombinedMixer`, and experimental per-process loopback
 - `FreeOnly` billing guardrails (`QuotaManager`), OS keyring storage (`KeyringSecretStore`), and secret-redacting diagnostics
-- 8 operating modes, 7 answer profiles, Knowledge Base (`echo_kb.db`), optional `xcap` screen capture, EN/UK/RU UI, and Always-on-Top `#overlay`
-- Experimental Linux / Arch Linux `PKGBUILD` and CI AppImage build
+- 8 operating modes, 7 answer profiles, Knowledge Base (`echo_kb.db`), optional `xcap` screen capture, EN/UK/RU UI, Always-on-Top `#overlay`, and `v0.1.1` dependency/DOCX hardening
 
 ---
 
-## `v0.2.0` — Stabilization & Linux Verification *(Planned)*
-- Interactive runtime verification and polish on **Arch Linux / GNOME Wayland**, KDE Plasma, and X11 (`audio-linux` PipeWire node capture, XDG Desktop Portal ScreenCast `restore_token` flow, and `GlobalShortcuts` portal integration)
-- Windows 11 per-process audio loopback (`ActivateAudioInterfaceAsync`) runtime validation across diverse audio drivers and Bluetooth headsets
-- Improved session-resumption edge-case handling and UI polish from initial `v0.1.0` community feedback
-- Exploration of Windows Authenticode / community code-signing options to reduce SmartScreen friction
+## `v0.2.0` — Universal AI Provider Engine *(Milestone 1)*
+- **Provider Abstraction (`echo-core::provider` + `crates/ai-providers`):**
+  - Unified `AiProvider`, `TextGenerationProvider`, `VisionProvider`, `RealtimeAudioProvider`, `SpeechToTextProvider`, and `ModelDiscovery` traits
+  - Backward-compatible Google Gemini Live (`BidiGenerateContent`) + Gemini REST adapter (`GeminiProviderAdapter`)
+  - Cloud adapters for **OpenAI**, **Anthropic Claude**, **OpenRouter**, **Groq**, **DeepSeek**, and **Generic OpenAI-Compatible** endpoints
+- **Multi-Provider Billing & Security:**
+  - `PricingTier` (`LocalFree`, `VerifiedFreeTier`, `PotentiallyPaid`, `UnknownPricing`) and `QuotaManager` per-provider guardrails
+  - SSRF/URL validation (`validate_provider_base_url`), `redirect::Policy::none()`, multi-entry `KeyringSecretStore`, and expanded `diagnostics::redact_secrets`
+  - Transactional SQLite `schema_migrations` (`v1_baseline`, `v2_multi_provider`) preserving `v0.1.x` data
+- **Capability-Aware UI:** `ProvidersView` with per-provider health checks, model discovery, keyring management, and capability badges
+- **Experimental Linux:** `audio-linux` PipeWire, XDG Portal, `ubuntu-24.04` baseline AppImage CI, and Arch `PKGBUILD` (real-host verification tracked in [`docs/LINUX_RUNTIME_TEST_PLAN.md`](./docs/LINUX_RUNTIME_TEST_PLAN.md))
 
 ---
 
-## `v0.3.0` — Multi-Provider Architecture *(Planned)*
-- Provider abstraction trait in `echo-core` so Echo AI is not tied exclusively to a single cloud vendor
-- Optional BYOK support for additional real-time / streaming cloud providers (e.g., OpenAI Realtime API, Anthropic Claude, or OpenAI-compatible endpoints)
-- Per-provider quota, pricing estimation, and capability detection in `quota-manager`
-- Initial **macOS** platform research (ScreenCaptureKit / CoreAudio permissions, packaging, and notarization requirements)
+## `v0.3.0` — Hybrid Intelligence *(Planned)*
+- **Local Speech-to-Text (`Whisper.cpp`):** Opt-in local audio transcription stage so raw audio never needs to leave the device
+- **Voice Activity Detection (Silero / Rust VAD):** Local speech segmentation and silence suppression before transcription or cloud reasoning
+- **Hybrid Routing:** Pair local STT with any configured cloud reasoning provider (`ProcessingMode::Hybrid`)
+- **Linux Runtime Verification:** Interactive verification and polish on Arch Linux GNOME Wayland (`audio-linux` PipeWire, XDG Portal ScreenCast `restore_token`, GNOME Keyring)
 
 ---
 
-## `v0.4.0` — Hybrid Intelligence *(Planned)*
-- Optional local speech-to-text (e.g., **Whisper.cpp**) as an opt-in pre-transcription / VAD stage to reduce cloud audio bandwidth and improve local transcript accuracy
-- Hybrid routing: send compact local transcripts to cloud LLMs for reasoning while keeping raw audio local when desired
-- Configurable local audio/transcript retention controls
-
----
-
-## `v0.5.0` — Fully Offline Intelligence *(Planned)*
-- Optional fully local LLM inference backends (e.g., **Ollama**, **llama.cpp** with Vulkan/CUDA/Metal acceleration)
-- Offline Knowledge Base embeddings and retrieval without external API calls
-- Complete air-gapped / zero-cloud operating mode alongside existing BYOK cloud providers
+## `v0.4.0` — Fully Offline AI *(Planned)*
+- **Local LLM Inference Engines:** First-class runtime integration for **Ollama**, **LM Studio**, and **llama.cpp** (`ProcessingMode::Offline`)
+- **GPU Acceleration:** Vulkan acceleration targeting **AMD Radeon 780M** and cross-vendor GPU backends
+- **Built-In Model Manager:** Local model download, checksum verification, quantization selection, and disk-space management
+- **Offline Knowledge Base:** Local embeddings and retrieval with zero external network calls
 
 ---
 
 ## Future *(Planned Exploration)*
-- Plugin/extension hooks for custom post-processing, note export (Markdown/Obsidian), and meeting action-item workflows
-- Expanded accessibility features (customizable caption styling, hotkey profiles)
-- Additional UI localizations contributed by the community
+- Initial **macOS** platform research (ScreenCaptureKit / CoreAudio permissions, packaging, and notarization requirements)
+- Windows Authenticode / community code-signing exploration to reduce SmartScreen friction
+- Plugin/extension hooks for custom post-processing, Markdown/Obsidian export, and community localizations

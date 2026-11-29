@@ -6,6 +6,7 @@ members = [
     "crates/audio-windows",
     "crates/audio-linux",
     "crates/gemini-client",
+    "crates/ai-providers",
     "crates/session-manager",
     "crates/quota-manager",
     "crates/screen-capture",
@@ -45,6 +46,7 @@ audio-engine = { path = "crates/audio-engine" }
 audio-windows = { path = "crates/audio-windows" }
 audio-linux = { path = "crates/audio-linux" }
 gemini-client = { path = "crates/gemini-client" }
+ai-providers = { path = "crates/ai-providers" }
 session-manager = { path = "crates/session-manager" }
 quota-manager = { path = "crates/quota-manager" }
 screen-capture = { path = "crates/screen-capture" }

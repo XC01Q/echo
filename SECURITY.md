@@ -4,7 +4,8 @@
 
 | Version | Supported | Notes |
 | :--- | :--- | :--- |
-| `0.1.x` | **Yes** | Active security fixes and dependency updates |
+| `0.2.x` | **Yes** | Current target milestone (`v0.2.0`) |
+| `0.1.x` | **Yes** | Initial public release (`v0.1.0` / `v0.1.1`) |
 | `< 0.1.0` | No | Pre-release development snapshots |
 
 ---
@@ -15,7 +16,7 @@ Please report security vulnerabilities privately using **GitHub Private Vulnerab
 
 > [!CAUTION]
 > **Do NOT open public GitHub issues for security vulnerabilities.**
-> Never post API keys (`AIza...`), authentication tokens, unredacted diagnostic logs, local SQLite databases, or private conversation transcripts in public issues, discussions, or pull requests.
+> Never post API keys (`AIza...`, `sk-...`, `sk-ant-...`, `sk-or-...`, `gsk_...`), authentication tokens, unredacted diagnostic logs, local SQLite databases, or private conversation transcripts in public issues, discussions, or pull requests.
 
 ### Responsible Disclosure Timeline
 - **Acknowledgment:** Within **72 hours** of receiving a private report.
@@ -26,18 +27,25 @@ Please report security vulnerabilities privately using **GitHub Private Vulnerab
 
 ## Implemented Security Controls
 
-### 1. Secret Storage & Key Hygiene (`secure-storage`, `gemini-client`, `diagnostics`)
-- Google AI Studio API keys are stored exclusively in the OS keyring via `KeyringSecretStore` (Windows Credential Manager on Windows, `org.freedesktop.secrets` D-Bus Secret Service on Linux).
+### 1. Multi-Provider Secret Storage & Extended Redaction (`secure-storage`, `ai-providers`, `diagnostics`)
+- All provider API keys are stored exclusively in the OS keyring via `KeyringSecretStore` (Windows Credential Manager on Windows, `org.freedesktop.secrets` D-Bus Secret Service on Linux) using validated entry IDs (`1..=64` ASCII `[a-zA-Z0-9_-]`) and Windows 2,560-byte UTF-16LE bounds checking.
 - Keys are never persisted to SQLite (`echo.db`, `echo_kb.db`), JSON settings, `localStorage`, Git, or diagnostic exports.
-- Authentication uses the `x-goog-api-key` WebSocket HTTP upgrade header and REST request header rather than `?key=` URL query parameters.
-- `gemini_client::SecretString` masks `Debug`/`Display` output as `[REDACTED]`, and `diagnostics::redact_secrets` scrubs `AIza...`, `x-goog-api-key`, `Bearer`, and `?key=` patterns before storage or export.
+- Authentication uses HTTP/WebSocket headers (`x-goog-api-key`, `x-api-key`, `Authorization: Bearer`)—never URL query parameters.
+- `gemini_client::SecretString` masks `Debug`/`Display` output as `[REDACTED]`, and `diagnostics::redact_secrets` scrubs `AIza...`, Anthropic (`sk-ant-...`), OpenRouter (`sk-or-...`), OpenAI/DeepSeek (`sk-...`), Groq (`gsk_...`), `x-goog-api-key`, `x-api-key`, `Bearer`, and `?key=`/`&key=` patterns before log retention or export.
 
-### 2. Untrusted Data & XSS Defense (`echo-core`, `src/`)
-- Spoken audio transcripts, screen captures, workspace documents, and Gemini replies are treated as **untrusted external data**.
-- `SystemPromptBuilder` inserts explicit `[UNTRUSTED_DATA_BOUNDARY]` framing around external context.
-- Frontend Markdown + math rendering (`src/components/MarkdownRenderer.tsx`) never uses `rehype-raw` or `dangerouslySetInnerHTML`. `rehype-sanitize` runs **before** `rehype-katex` with `trust: false` to block HTML injection, `javascript:` URLs, and malicious LaTeX directives.
+### 2. SSRF Protection & Redirect Blocking (`echo-core::provider`, `ai-providers`)
+- `validate_provider_base_url` enforces:
+  - `https://` required for all remote provider endpoints.
+  - `http://` permitted **strictly** on loopback (`localhost`, `127.0.0.1`, `[::1]`) for `Ollama`, `LmStudio`, `LlamaCppServer`, and `OpenAiCompatible`.
+  - Rejection of embedded credentials (`https://user:pass@...`), non-`http`/`https` schemes, `metadata.google.internal`/`metadata.goog`, and link-local/unspecified/multicast IPs (`169.254.0.0/16`, `0.0.0.0/8`, `fe80::/10`, and IPv4-mapped/IPv4-compatible IPv6 variants).
+- `ai_providers::http::build_http_client` sets `redirect::Policy::none()` so `Authorization`, `x-api-key`, and `x-goog-api-key` headers are never forwarded to an HTTP redirect target.
 
-### 3. Tauri 2 Least-Privilege Isolation (`src-tauri/`)
+### 3. Untrusted Data, DOCX Hardening & XSS Defense (`echo-core`, `knowledge-base`, `src/`)
+- Spoken audio transcripts, screen captures, workspace documents, and AI replies are treated as **untrusted external data** with `[UNTRUSTED_DATA_BOUNDARY]` prompt framing.
+- `knowledge-base` enforces strict size, entry-count, and XML depth/containment limits for DOCX/ZIP/XML ingestion.
+- Frontend Markdown + math rendering (`src/components/MarkdownRenderer.tsx`) never uses `rehype-raw` or `dangerouslySetInnerHTML`; `rehype-sanitize` runs **before** `rehype-katex` with `trust: false`.
+
+### 4. Tauri 2 Least-Privilege Isolation (`src-tauri/`)
 - Strict Content Security Policy in `src-tauri/tauri.conf.json` (`connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none';`).
 - Separate capability files for `main` (`capabilities/default.json`) and `overlay` (`capabilities/overlay.json`), omitting shell or arbitrary filesystem wildcard grants.
 - TLS uses pure-Rust `rustls` with OS native certificate roots; certificate verification is never disabled.

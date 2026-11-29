@@ -5,9 +5,13 @@ use base64::Engine;
 use diagnostics::{ComponentId, EventSeverity, HealthStatus, redact_secrets};
 use echo_core::{
     AppSettings, AudioCaptureBackend, AudioCaptureConfig, AudioDeviceInfo, AudioFrame,
-    AudioProcessInfo, BillingTier, ConversationTurn, EchoError, LiveEvent, ModelInfo,
-    OverlaySettings, PromptContext, SessionRecord, SessionState, SystemPromptBuilder,
-    UsageSnapshot, verified_model_catalog,
+    AudioProcessInfo, BillingTier, ChatMessage, ChatRole, ConversationTurn,
+    DEFAULT_GEMINI_PROVIDER_ID, DEFAULT_GEMINI_SECRET_KEY_ID, DEFAULT_PROVIDER_TIMEOUT_SECS,
+    DEFAULT_STT_ENGINE, DiscoveredModel, EchoError, LiveEvent, ModelInfo, OverlaySettings,
+    PricingTier, ProcessingMode, PromptContext, ProviderCapabilities, ProviderConfig,
+    ProviderHealth, ProviderHealthStatus, ProviderKind, ProviderUsageSnapshot, SessionRecord,
+    SessionState, StreamingResponse, SystemPromptBuilder, TextGenerationRequest, UsageMetadata,
+    UsageSnapshot, validate_provider_base_url, verified_model_catalog,
 };
 use gemini_client::{
     ContentPart, GeminiRestClient, GenerateContentRequest, InlineDataPart, RestContent,
@@ -16,7 +20,9 @@ use gemini_client::{
 use knowledge_base::{DocumentKind, MAX_LOCAL_EXTRACT_BYTES, RemoteFileDeleter};
 use quota_manager::is_free_tier_allowed;
 use screen_capture::{CaptureTarget, CaptureTargetKind};
-use secure_storage::{SecretStore, mask_api_key};
+use secure_storage::{
+    MAX_SECRET_ENTRY_ID_LEN, SecretStore, mask_api_key, validate_secret_entry_id,
+};
 use serde::{Deserialize, Serialize};
 use session_manager::{LiveSessionManager, SessionConfig};
 use std::sync::Arc;
@@ -111,6 +117,14 @@ pub struct ConnectionTestResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderSummaryDto {
+    pub config: ProviderConfig,
+    pub capabilities: ProviderCapabilities,
+    pub has_secret: bool,
+    pub secret_masked: Option<String>,
+}
+
 struct GeminiRemoteDeleter {
     api_key: SecretString,
 }
@@ -170,6 +184,285 @@ fn sanitize_upload_filename(raw: &str) -> Result<String, String> {
 fn dispatch_live_event(app: &AppHandle, _state: &AppState, ev: LiveEvent) {
     // Broadcast via Tauri event bus so standalone REST queries and session stops reach both windows once.
     let _ = app.emit("echo://live-event", &ev);
+}
+
+fn provider_kind_slug(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Gemini => "gemini",
+        ProviderKind::OpenAi => "openai",
+        ProviderKind::Anthropic => "anthropic",
+        ProviderKind::OpenRouter => "openrouter",
+        ProviderKind::Groq => "groq",
+        ProviderKind::DeepSeek => "deepseek",
+        ProviderKind::OpenAiCompatible => "openai_compat",
+        ProviderKind::Ollama => "ollama",
+        ProviderKind::LmStudio => "lm_studio",
+        ProviderKind::LlamaCppServer => "llama_cpp",
+    }
+}
+
+fn derive_secret_key_id(provider_id: &str) -> String {
+    let sanitized: String = provider_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('_');
+    let base = if trimmed.is_empty() {
+        "custom"
+    } else {
+        trimmed
+    };
+    let candidate = format!("provider_{base}");
+    candidate.chars().take(MAX_SECRET_ENTRY_ID_LEN).collect()
+}
+
+fn is_loopback_host_str(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost" || lower == "127.0.0.1" || lower == "[::1]" || lower == "::1"
+}
+
+fn normalize_provider_config(mut config: ProviderConfig) -> echo_core::Result<ProviderConfig> {
+    let trimmed_id = config.id.trim().to_string();
+    config.id = if trimmed_id.is_empty() {
+        let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        format!("{}-{suffix}", provider_kind_slug(config.kind))
+    } else {
+        trimmed_id
+    };
+
+    let trimmed_name = config.name.trim().to_string();
+    config.name = if trimmed_name.is_empty() {
+        config.kind.display_name().to_string()
+    } else {
+        trimmed_name
+    };
+
+    // Always assign secret_key_id server-side so no provider can alias "gemini_api_key"
+    // or another provider's keyring entry.
+    if config.id == DEFAULT_GEMINI_PROVIDER_ID {
+        config.kind = ProviderKind::Gemini;
+        config.secret_key_id = DEFAULT_GEMINI_SECRET_KEY_ID.to_string();
+    } else {
+        let derived_secret = derive_secret_key_id(&config.id);
+        validate_secret_entry_id(&derived_secret)?;
+        config.secret_key_id = derived_secret;
+    }
+
+    config.base_url = config
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if config.kind == ProviderKind::OpenAiCompatible && config.base_url.is_none() {
+        return Err(EchoError::Configuration {
+            message: "OpenAI-Compatible providers require an explicit base URL (HTTPS, or http://localhost / 127.0.0.1 for local endpoints)."
+                .to_string(),
+        });
+    }
+
+    let validated_url = if let Some(url) = config.effective_base_url() {
+        Some(validate_provider_base_url(url, config.kind)?)
+    } else {
+        None
+    };
+
+    if config.pricing_tier == PricingTier::LocalFree {
+        let allowed_local = config.kind.is_local()
+            || (config.kind == ProviderKind::OpenAiCompatible
+                && validated_url
+                    .as_ref()
+                    .and_then(|u| u.host_str())
+                    .is_some_and(is_loopback_host_str));
+        if !allowed_local {
+            return Err(EchoError::Configuration {
+                message: format!(
+                    "Pricing tier 'local_free' is only permitted for local inference engines or loopback OpenAI-Compatible endpoints (not '{}' / {:?}).",
+                    config.name, config.kind
+                ),
+            });
+        }
+    }
+
+    if config.timeout_secs == 0 {
+        config.timeout_secs = DEFAULT_PROVIDER_TIMEOUT_SECS;
+    }
+
+    config.default_model = config.default_model.trim().to_string();
+    config.live_model = config
+        .live_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    Ok(config)
+}
+
+fn redact_with_raw_secret(text: &str, raw_secret: Option<&str>) -> String {
+    let mut cleaned = redact_secrets(text);
+    if let Some(secret) = raw_secret.map(str::trim).filter(|s| s.len() >= 4) {
+        cleaned = cleaned.replace(secret, "[REDACTED_API_KEY]");
+    }
+    cleaned
+}
+
+fn is_provider_halted(state: &AppState, config: &ProviderConfig) -> bool {
+    if config.kind == ProviderKind::Gemini && state.quota.is_halted() {
+        return true;
+    }
+    state
+        .quota
+        .provider_usage_snapshots()
+        .into_iter()
+        .any(|s| s.provider_id == config.id && s.halted_429)
+}
+
+async fn persist_provider_usage(state: &AppState, provider_id: &str) {
+    if let Some(provider_snap) = state
+        .quota
+        .provider_usage_snapshots()
+        .into_iter()
+        .find(|p| p.provider_id == provider_id)
+    {
+        let db = state.db.clone();
+        let _ =
+            tauri::async_runtime::spawn_blocking(move || db.save_provider_usage(&provider_snap))
+                .await;
+    }
+}
+
+async fn build_provider_summary(state: &AppState, config: ProviderConfig) -> ProviderSummaryDto {
+    let capabilities = ProviderCapabilities::for_kind(config.kind);
+    let (has_secret, secret_masked) = match state.secrets.load_secret(&config.secret_key_id).await {
+        Ok(Some(secret)) => (true, Some(mask_api_key(&secret))),
+        Ok(None) => (false, None),
+        Err(e) => {
+            warn!(
+                provider_id = %config.id,
+                error = %redact_secrets(&e.to_string()),
+                "Failed to inspect keyring secret for provider"
+            );
+            (false, None)
+        }
+    };
+    ProviderSummaryDto {
+        config,
+        capabilities,
+        has_secret,
+        secret_masked,
+    }
+}
+
+async fn resolve_active_llm_provider(
+    state: &AppState,
+    settings: &AppSettings,
+) -> Result<ProviderConfig, String> {
+    let desired_id = settings
+        .active_llm_provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_GEMINI_PROVIDER_ID)
+        .to_string();
+
+    let db = state.db.clone();
+    let fallback_live = settings.live_model.clone();
+    let fallback_text = settings.text_model.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cfg) = db.get_provider(&desired_id)? {
+            return Ok::<_, EchoError>(cfg);
+        }
+        if desired_id != DEFAULT_GEMINI_PROVIDER_ID
+            && let Some(default_cfg) = db.get_provider(DEFAULT_GEMINI_PROVIDER_ID)?
+        {
+            return Ok(default_cfg);
+        }
+        Ok(ProviderConfig::default_gemini(fallback_live, fallback_text))
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)
+}
+
+fn validate_live_session_provider(
+    settings: &AppSettings,
+    provider: &ProviderConfig,
+) -> echo_core::Result<()> {
+    if settings.processing_mode != ProcessingMode::Cloud
+        || settings.active_stt_engine != DEFAULT_STT_ENGINE
+    {
+        return Err(EchoError::Configuration {
+            message: format!(
+                "Native Live Audio requires Cloud mode with Google Gemini Live. Hybrid/Offline Local STT (mode '{:?}', STT engine '{}') is coming in v0.3.0 / v0.4.0. Echo AI will not silently switch providers.",
+                settings.processing_mode, settings.active_stt_engine
+            ),
+        });
+    }
+
+    if !provider.enabled {
+        return Err(EchoError::Configuration {
+            message: format!(
+                "Provider '{}' is disabled. Enable it in AI Providers before starting a live session.",
+                provider.name
+            ),
+        });
+    }
+
+    let caps = ProviderCapabilities::for_kind(provider.kind);
+    if !caps.native_audio {
+        return Err(EchoError::Configuration {
+            message: format!(
+                "Provider '{}' ({}) does not support native real-time Live Audio. Native Live Audio requires Google Gemini Live (or Hybrid/Offline Local STT coming in v0.3.0 / v0.4.0). Echo AI will not silently switch providers.",
+                provider.name,
+                provider.kind.display_name()
+            ),
+        });
+    }
+
+    Ok(())
+}
+
+async fn resolve_live_audio_provider(
+    state: &AppState,
+    settings: &AppSettings,
+) -> Result<ProviderConfig, String> {
+    let desired_id = settings
+        .active_llm_provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_GEMINI_PROVIDER_ID)
+        .to_string();
+
+    let db = state.db.clone();
+    let fallback_live = settings.live_model.clone();
+    let fallback_text = settings.text_model.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cfg) = db.get_provider(&desired_id)? {
+            return Ok::<_, EchoError>(cfg);
+        }
+        if desired_id == DEFAULT_GEMINI_PROVIDER_ID {
+            return Ok(ProviderConfig::default_gemini(fallback_live, fallback_text));
+        }
+        Err(EchoError::Configuration {
+            message: format!(
+                "Active provider '{desired_id}' was not found. Select Google Gemini Live in AI Providers for native Live Audio."
+            ),
+        })
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)
 }
 
 fn active_audio_backend() -> Box<dyn AudioCaptureBackend> {
@@ -235,12 +528,25 @@ pub async fn update_settings(
     state.quota.set_billing_tier(settings.billing_tier);
     state.quota.set_limits(settings.usage_limits.clone());
 
+    let prev_settings = state.settings_snapshot();
     let db = state.db.clone();
     let to_save = settings.clone();
-    tauri::async_runtime::spawn_blocking(move || db.save_settings(&to_save))
-        .await
-        .map_err(|e| format!("DB task failed: {e}"))?
-        .map_err(err_str)?;
+    let sync_default_gemini = prev_settings.live_model != settings.live_model
+        || prev_settings.text_model != settings.text_model;
+    tauri::async_runtime::spawn_blocking(move || {
+        db.save_settings(&to_save)?;
+        if sync_default_gemini
+            && let Some(mut default_gemini) = db.get_provider(DEFAULT_GEMINI_PROVIDER_ID)?
+        {
+            default_gemini.live_model = Some(to_save.live_model.clone());
+            default_gemini.default_model = to_save.text_model.clone();
+            db.upsert_provider(&default_gemini)?;
+        }
+        Ok::<_, EchoError>(())
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)?;
 
     {
         let mut guard = state.settings.lock().expect("settings lock");
@@ -514,24 +820,40 @@ pub async fn start_live_session(
     } else {
         "overlay"
     };
+
+    let settings = state.settings_snapshot();
+    let active_provider = resolve_live_audio_provider(&state, &settings).await?;
+    validate_live_session_provider(&settings, &active_provider).map_err(err_str)?;
+
+    let live_model = active_provider
+        .live_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| settings.live_model.clone());
+
     stop_audio_test(state.clone()).await?;
     stop_session_internal(&app, &state).await;
 
-    let settings = state.settings_snapshot();
     state
         .quota
-        .require_model(&settings.live_model)
+        .require_provider_request(&active_provider, &live_model)
         .map_err(err_str)?;
+    state.quota.require_model(&live_model).map_err(err_str)?;
     state
         .quota
-        .record_session_start(&settings.live_model)
+        .record_session_start(&live_model)
         .map_err(err_str)?;
 
     let api_key = state
         .secrets
-        .load_api_key()
+        .load_secret(&active_provider.secret_key_id)
         .await
-        .map_err(err_str)?
+        .map_err(|e| {
+            state.quota.record_session_end();
+            err_str(e)
+        })?
         .ok_or_else(|| {
             state.quota.record_session_end();
             err_str(EchoError::Authentication {
@@ -551,15 +873,16 @@ pub async fn start_live_session(
 
     let db = state.db.clone();
     let mode = settings.app_mode;
-    let model_id = settings.live_model.clone();
+    let model_id = live_model.clone();
     let ws_id = settings.active_workspace_id.clone();
+    let provider_id_for_db = active_provider.id.clone();
     let session_rec = tauri::async_runtime::spawn_blocking(move || {
         let fmt = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
         let now_str = time::OffsetDateTime::now_utc()
             .format(fmt)
             .unwrap_or_else(|_| "UTC".to_string());
         let title = format!("Echo Session ({now_str})");
-        db.create_session(title, mode, model_id, ws_id)
+        db.create_session_with_provider(title, mode, model_id, ws_id, Some(provider_id_for_db))
     })
     .await
     .map_err(|e| format!("DB task failed: {e}"))?
@@ -612,7 +935,7 @@ pub async fn start_live_session(
 
     // Bridge raw audio frames -> pause-aware quota metering & limit enforcement -> session audio channel
     let quota_audio = state.quota.clone();
-    let model_for_audio = settings.live_model.clone();
+    let model_for_audio = live_model.clone();
     let audio_bridge_cancel = cancel.child_token();
     let session_cancel_for_quota = cancel.clone();
     let paused_audio = Arc::clone(&paused_flag);
@@ -650,7 +973,9 @@ pub async fn start_live_session(
         }
     });
 
-    let mut session_cfg = SessionConfig::new(SecretString::new(api_key), settings.clone());
+    let mut effective_settings = settings.clone();
+    effective_settings.live_model = live_model.clone();
+    let mut session_cfg = SessionConfig::new(SecretString::new(api_key), effective_settings);
     session_cfg.prompt_context = PromptContext {
         app_mode: settings.app_mode,
         answer_profile: settings.answer_profile,
@@ -668,7 +993,8 @@ pub async fn start_live_session(
     let diag_fwd = state.diagnostics.clone();
     let app_fwd = app.clone();
     let session_id_fwd = session_rec.id.clone();
-    let model_fwd = settings.live_model.clone();
+    let model_fwd = live_model.clone();
+    let provider_id_fwd = active_provider.id.clone();
     let save_transcripts = settings.privacy.save_transcripts;
     let fwd_cancel = cancel.clone();
 
@@ -785,6 +1111,7 @@ pub async fn start_live_session(
                     diag_fwd.record_event(EventSeverity::Error, ComponentId::GeminiWs, &msg);
                     if error.code == "QUOTA_EXCEEDED" || error.code == "RATE_LIMITED_429" {
                         quota_fwd.trip_429(&msg);
+                        quota_fwd.trip_provider_429(&provider_id_fwd, &msg);
                     }
                     let _ = app_fwd.emit_to(peer_window, "echo://live-event", &ev);
                 }
@@ -802,7 +1129,8 @@ pub async fn start_live_session(
         handle,
         paused: paused_flag,
         started_at: std::time::Instant::now(),
-        model_id: settings.live_model,
+        provider_id: active_provider.id,
+        model_id: live_model,
         event_forwarder,
     });
 
@@ -910,24 +1238,29 @@ pub async fn send_text_query(
         }
     }
 
-    // Otherwise execute via REST Text Assistant (`streamGenerateContent`)
+    // Otherwise execute via the active multi-provider LLM adapter
     let settings = state.settings_snapshot();
+    let cfg = resolve_active_llm_provider(&state, &settings).await?;
+    let model = if !cfg.default_model.trim().is_empty() {
+        cfg.default_model.trim().to_string()
+    } else {
+        settings.text_model.clone()
+    };
+
     state
         .quota
-        .require_operation(&settings.text_model)
+        .require_provider_request(&cfg, &model)
         .map_err(err_str)?;
-    state.quota.record_request();
 
-    let api_key = state
+    let secret = state
         .secrets
-        .load_api_key()
+        .load_secret(&cfg.secret_key_id)
         .await
         .map_err(err_str)?
-        .ok_or_else(|| {
-            err_str(EchoError::Authentication {
-                message: "No API key configured.".to_string(),
-            })
-        })?;
+        .filter(|s| !s.trim().is_empty())
+        .map(SecretString::new);
+
+    let bundle = ai_providers::build_provider_bundle(cfg.clone(), secret).map_err(err_str)?;
 
     let ws_summary = if let Some(ws_id) = settings.active_workspace_id.clone() {
         let kb = state.kb.clone();
@@ -949,16 +1282,12 @@ pub async fn send_text_query(
         conversation_topic: None,
     });
 
-    let client = GeminiRestClient::new(SecretString::new(api_key)).map_err(err_str)?;
-    let req = GenerateContentRequest {
-        contents: vec![RestContent {
-            role: Some("user".to_string()),
-            parts: vec![ContentPart::text(trimmed.clone())],
-        }],
-        system_instruction: Some(RestContent {
-            role: None,
-            parts: vec![ContentPart::text(sys_prompt)],
-        }),
+    let req = TextGenerationRequest {
+        model,
+        system_instruction: Some(sys_prompt),
+        messages: vec![ChatMessage::text(ChatRole::User, trimmed.clone())],
+        temperature: cfg.temperature,
+        max_output_tokens: cfg.max_output_tokens,
     };
 
     let turn_id = uuid::Uuid::new_v4().to_string();
@@ -979,34 +1308,54 @@ pub async fn send_text_query(
         },
     );
 
-    let (delta_tx, mut delta_rx) = mpsc::channel::<String>(64);
+    let (delta_tx, mut delta_rx) = mpsc::channel::<StreamingResponse>(64);
     let cancel = CancellationToken::new();
     let app_fwd = app.clone();
     let tid_fwd = turn_id.clone();
     let fwd_task = tokio::spawn(async move {
-        while let Some(delta) = delta_rx.recv().await {
-            let ev = LiveEvent::OutputTranscriptDelta {
-                turn_id: tid_fwd.clone(),
-                delta,
-            };
-            let _ = app_fwd.emit("echo://live-event", &ev);
+        while let Some(chunk) = delta_rx.recv().await {
+            if !chunk.delta.is_empty() {
+                let ev = LiveEvent::OutputTranscriptDelta {
+                    turn_id: tid_fwd.clone(),
+                    delta: chunk.delta,
+                };
+                let _ = app_fwd.emit("echo://live-event", &ev);
+            }
         }
     });
 
-    match client
-        .stream_generate_content(&settings.text_model, &req, delta_tx, cancel)
-        .await
-    {
-        Ok(full_text) => {
+    match bundle.text.stream_text(req, delta_tx, cancel).await {
+        Ok(output) => {
             let _ = fwd_task.await;
+            let usage = output.usage.unwrap_or(UsageMetadata {
+                is_local_estimate: true,
+                ..Default::default()
+            });
+            state.quota.record_provider_usage(&cfg.id, &usage);
+
             let snap = state.quota.snapshot();
+            let provider_snap = state
+                .quota
+                .provider_usage_snapshots()
+                .into_iter()
+                .find(|p| p.provider_id == cfg.id);
             let db = state.db.clone();
             let snap_c = snap.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || db.save_usage(&snap_c)).await;
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = db.save_usage(&snap_c);
+                if let Some(ps) = provider_snap {
+                    let _ = db.save_provider_usage(&ps);
+                }
+            })
+            .await;
+
             dispatch_live_event(
                 &app,
                 &state,
-                LiveEvent::OutputTurnComplete { turn_id, full_text },
+                LiveEvent::OutputTurnComplete {
+                    turn_id,
+                    full_text: output.full_text,
+                },
             );
             dispatch_live_event(&app, &state, LiveEvent::UsageUpdate { snapshot: snap });
             dispatch_live_event(
@@ -1021,11 +1370,16 @@ pub async fn send_text_query(
         }
         Err(e) => {
             let _ = fwd_task.await;
+            let clean = redact_secrets(&e.to_string());
             if matches!(
                 e,
                 EchoError::QuotaExhausted { .. } | EchoError::RateLimited { .. }
             ) {
-                state.quota.trip_429(redact_secrets(&e.to_string()));
+                state.quota.trip_provider_429(&cfg.id, &clean);
+                if cfg.kind == ProviderKind::Gemini {
+                    state.quota.trip_429(&clean);
+                }
+                persist_provider_usage(&state, &cfg.id).await;
             }
             dispatch_live_event(
                 &app,
@@ -1089,7 +1443,11 @@ pub async fn reset_daily_usage(
     let snap = state.quota.snapshot();
     let db = state.db.clone();
     let snap_c = snap.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || db.save_usage(&snap_c)).await;
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _ = db.save_usage(&snap_c);
+        let _ = db.clear_provider_usage();
+    })
+    .await;
     Ok(snap)
 }
 
@@ -1663,4 +2021,533 @@ pub async fn update_overlay_settings(
         *guard = next_settings;
     }
     Ok(overlay)
+}
+
+#[tauri::command]
+pub async fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderSummaryDto>, String> {
+    let db = state.db.clone();
+    let providers = tauri::async_runtime::spawn_blocking(move || db.list_providers())
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    let mut summaries = Vec::with_capacity(providers.len());
+    for cfg in providers {
+        summaries.push(build_provider_summary(&state, cfg).await);
+    }
+    Ok(summaries)
+}
+
+#[tauri::command]
+pub async fn save_provider(
+    window: Window,
+    state: State<'_, AppState>,
+    config: ProviderConfig,
+    api_key: Option<String>,
+) -> Result<ProviderSummaryDto, String> {
+    require_main_window(&window)?;
+    let normalized = normalize_provider_config(config).map_err(err_str)?;
+
+    if let Some(raw_key) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        state
+            .secrets
+            .save_secret(&normalized.secret_key_id, raw_key)
+            .await
+            .map_err(err_str)?;
+        let masked = mask_api_key(raw_key);
+        state.diagnostics.set_component_health(
+            ComponentId::SecureStorage,
+            HealthStatus::Healthy,
+            Some("Provider secret stored in OS keyring"),
+        );
+        state.diagnostics.record_event(
+            EventSeverity::Info,
+            ComponentId::SecureStorage,
+            format!("Provider '{}' secret updated ({masked})", normalized.id),
+        );
+    }
+
+    let db = state.db.clone();
+    let cfg_to_save = normalized.clone();
+    tauri::async_runtime::spawn_blocking(move || db.upsert_provider(&cfg_to_save))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Database,
+        format!("Saved AI provider '{}'", normalized.id),
+    );
+
+    Ok(build_provider_summary(&state, normalized).await)
+}
+
+#[tauri::command]
+pub async fn delete_provider(
+    window: Window,
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<(), String> {
+    require_main_window(&window)?;
+    if provider_id == DEFAULT_GEMINI_PROVIDER_ID {
+        return Err(err_str(EchoError::Configuration {
+            message: format!("Built-in provider '{DEFAULT_GEMINI_PROVIDER_ID}' cannot be deleted."),
+        }));
+    }
+
+    let db = state.db.clone();
+    let pid_lookup = provider_id.clone();
+    let existing = tauri::async_runtime::spawn_blocking(move || db.get_provider(&pid_lookup))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    if let Some(cfg) = existing
+        && cfg.secret_key_id != DEFAULT_GEMINI_SECRET_KEY_ID
+    {
+        state
+            .secrets
+            .delete_secret(&cfg.secret_key_id)
+            .await
+            .map_err(err_str)?;
+    }
+
+    let db = state.db.clone();
+    let pid_delete = provider_id.clone();
+    tauri::async_runtime::spawn_blocking(move || db.delete_provider(&pid_delete))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    let mut next_settings = state.settings_snapshot();
+    let mut settings_changed = false;
+    if next_settings.active_llm_provider_id.as_deref() == Some(provider_id.as_str()) {
+        next_settings.active_llm_provider_id = Some(DEFAULT_GEMINI_PROVIDER_ID.to_string());
+        settings_changed = true;
+    }
+    if next_settings.active_vision_provider_id.as_deref() == Some(provider_id.as_str()) {
+        next_settings.active_vision_provider_id = None;
+        settings_changed = true;
+    }
+    if settings_changed {
+        let db = state.db.clone();
+        let to_save = next_settings.clone();
+        tauri::async_runtime::spawn_blocking(move || db.save_settings(&to_save))
+            .await
+            .map_err(|e| format!("DB task failed: {e}"))?
+            .map_err(err_str)?;
+        let mut guard = state.settings.lock().expect("settings lock");
+        *guard = next_settings;
+    }
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Database,
+        format!("Deleted AI provider '{provider_id}'"),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_provider_enabled(
+    window: Window,
+    state: State<'_, AppState>,
+    provider_id: String,
+    enabled: bool,
+) -> Result<ProviderSummaryDto, String> {
+    require_main_window(&window)?;
+    let db = state.db.clone();
+    let pid = provider_id.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = db
+            .get_provider(&pid)?
+            .ok_or_else(|| EchoError::Configuration {
+                message: format!("Provider '{pid}' not found."),
+            })?;
+        cfg.enabled = enabled;
+        db.upsert_provider(&cfg)?;
+        Ok::<_, EchoError>(cfg)
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)?;
+
+    Ok(build_provider_summary(&state, updated).await)
+}
+
+#[tauri::command]
+pub async fn test_provider_connection(
+    window: Window,
+    state: State<'_, AppState>,
+    provider_id: String,
+    api_key: Option<String>,
+) -> Result<ProviderHealth, String> {
+    require_main_window(&window)?;
+    let db = state.db.clone();
+    let pid = provider_id.clone();
+    let cfg = tauri::async_runtime::spawn_blocking(move || {
+        db.get_provider(&pid)?
+            .ok_or_else(|| EchoError::Configuration {
+                message: format!("Provider '{pid}' not found."),
+            })
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)?;
+
+    let checked_at = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    if is_provider_halted(&state, &cfg) {
+        return Ok(ProviderHealth {
+            provider_id: cfg.id,
+            status: ProviderHealthStatus::Degraded,
+            latency_ms: None,
+            message: "Provider halted after HTTP 429 rate/quota limit. Reset halt in Usage view before re-checking."
+                .to_string(),
+            checked_at,
+        });
+    }
+
+    if !cfg.enabled {
+        return Ok(ProviderHealth {
+            provider_id: cfg.id,
+            status: ProviderHealthStatus::Disabled,
+            latency_ms: None,
+            message: "Provider is disabled. Enable it before testing connection.".to_string(),
+            checked_at,
+        });
+    }
+
+    if cfg.kind == ProviderKind::OpenAiCompatible && cfg.effective_base_url().is_none() {
+        return Err(err_str(EchoError::Configuration {
+            message: "OpenAI-Compatible providers require an explicit base URL.".to_string(),
+        }));
+    }
+    if let Some(url) = cfg.effective_base_url() {
+        validate_provider_base_url(url, cfg.kind).map_err(err_str)?;
+    }
+
+    let raw_key_opt = match api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        Some(override_key) => Some(override_key.to_string()),
+        None => state
+            .secrets
+            .load_secret(&cfg.secret_key_id)
+            .await
+            .map_err(err_str)?
+            .filter(|k| !k.trim().is_empty()),
+    };
+
+    let started = std::time::Instant::now();
+    let bundle = match ai_providers::build_provider_bundle(
+        cfg.clone(),
+        raw_key_opt.clone().map(SecretString::new),
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            let clean = redact_with_raw_secret(&e.to_string(), raw_key_opt.as_deref());
+            return Ok(ProviderHealth {
+                provider_id: cfg.id,
+                status: ProviderHealthStatus::Unhealthy,
+                latency_ms: Some(started.elapsed().as_millis() as u64),
+                message: clean,
+                checked_at,
+            });
+        }
+    };
+
+    match bundle.ai.health_check().await {
+        Ok(mut health) => {
+            health.message = redact_with_raw_secret(&health.message, raw_key_opt.as_deref());
+            state.diagnostics.record_event(
+                EventSeverity::Info,
+                ComponentId::GeminiWs,
+                format!("Provider '{}' health check passed", cfg.id),
+            );
+            Ok(health)
+        }
+        Err(e) => {
+            let clean = redact_with_raw_secret(&e.to_string(), raw_key_opt.as_deref());
+            if matches!(
+                e,
+                EchoError::QuotaExhausted { .. } | EchoError::RateLimited { .. }
+            ) {
+                state.quota.trip_provider_429(&cfg.id, &clean);
+                if cfg.kind == ProviderKind::Gemini {
+                    state.quota.trip_429(&clean);
+                }
+                persist_provider_usage(&state, &cfg.id).await;
+            }
+            state.diagnostics.record_event(
+                EventSeverity::Warn,
+                ComponentId::GeminiWs,
+                format!("Provider '{}' health check failed: {clean}", cfg.id),
+            );
+            Ok(ProviderHealth {
+                provider_id: cfg.id,
+                status: ProviderHealthStatus::Unhealthy,
+                latency_ms: Some(started.elapsed().as_millis() as u64),
+                message: clean,
+                checked_at,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn discover_provider_models(
+    window: Window,
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<Vec<DiscoveredModel>, String> {
+    require_main_window(&window)?;
+    let db = state.db.clone();
+    let pid = provider_id.clone();
+    let cfg = tauri::async_runtime::spawn_blocking(move || {
+        db.get_provider(&pid)?
+            .ok_or_else(|| EchoError::Configuration {
+                message: format!("Provider '{pid}' not found."),
+            })
+    })
+    .await
+    .map_err(|e| format!("DB task failed: {e}"))?
+    .map_err(err_str)?;
+
+    if is_provider_halted(&state, &cfg) {
+        return Err(err_str(EchoError::QuotaExhausted {
+            message: format!(
+                "Provider '{}' is halted after HTTP 429 rate/quota limit. Reset halt in Usage view before discovering models.",
+                cfg.id
+            ),
+        }));
+    }
+
+    if cfg.kind == ProviderKind::OpenAiCompatible && cfg.effective_base_url().is_none() {
+        return Err(err_str(EchoError::Configuration {
+            message: "OpenAI-Compatible providers require an explicit base URL.".to_string(),
+        }));
+    }
+    if let Some(url) = cfg.effective_base_url() {
+        validate_provider_base_url(url, cfg.kind).map_err(err_str)?;
+    }
+
+    let raw_key_opt = state
+        .secrets
+        .load_secret(&cfg.secret_key_id)
+        .await
+        .map_err(err_str)?
+        .filter(|k| !k.trim().is_empty());
+
+    let bundle =
+        ai_providers::build_provider_bundle(cfg.clone(), raw_key_opt.map(SecretString::new))
+            .map_err(err_str)?;
+
+    let discovery = bundle.discovery.ok_or_else(|| {
+        err_str(EchoError::Configuration {
+            message: format!("Provider '{}' does not support model discovery.", cfg.name),
+        })
+    })?;
+
+    match discovery.list_models().await {
+        Ok(models) => Ok(models),
+        Err(e) => {
+            let clean = redact_secrets(&e.to_string());
+            if matches!(
+                e,
+                EchoError::QuotaExhausted { .. } | EchoError::RateLimited { .. }
+            ) {
+                state.quota.trip_provider_429(&cfg.id, &clean);
+                if cfg.kind == ProviderKind::Gemini {
+                    state.quota.trip_429(&clean);
+                }
+                persist_provider_usage(&state, &cfg.id).await;
+            }
+            Err(err_str(e))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn get_provider_usage(
+    state: State<'_, AppState>,
+) -> Result<Vec<ProviderUsageSnapshot>, String> {
+    Ok(state.quota.provider_usage_snapshots())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use echo_core::{DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL};
+
+    fn sample_provider(id: &str, kind: ProviderKind, base_url: Option<&str>) -> ProviderConfig {
+        ProviderConfig {
+            id: id.to_string(),
+            name: kind.display_name().to_string(),
+            kind,
+            enabled: true,
+            base_url: base_url.map(str::to_string),
+            default_model: "test-model".to_string(),
+            live_model: None,
+            pricing_tier: PricingTier::PotentiallyPaid,
+            paid_consent_acknowledged: true,
+            timeout_secs: 30,
+            temperature: None,
+            max_output_tokens: None,
+            secret_key_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn normalize_provider_validates_urls_and_secret_key_ids() {
+        // Default Gemini always preserves gemini_api_key and Gemini kind.
+        let mut gem = ProviderConfig::default_gemini(DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL);
+        gem.secret_key_id = "tampered".to_string();
+        let norm_gem = normalize_provider_config(gem).expect("default gemini valid");
+        assert_eq!(norm_gem.secret_key_id, DEFAULT_GEMINI_SECRET_KEY_ID);
+        assert_eq!(norm_gem.kind, ProviderKind::Gemini);
+
+        // OpenAiCompatible requires explicit base_url.
+        let compat_no_url = sample_provider("compat-1", ProviderKind::OpenAiCompatible, None);
+        assert!(matches!(
+            normalize_provider_config(compat_no_url),
+            Err(EchoError::Configuration { .. })
+        ));
+
+        // OpenAiCompatible allows loopback HTTP and remote HTTPS, rejects remote HTTP & SSRF.
+        let compat_local = sample_provider(
+            "compat-local",
+            ProviderKind::OpenAiCompatible,
+            Some("http://127.0.0.1:8080/v1"),
+        );
+        let norm_local = normalize_provider_config(compat_local).expect("loopback http allowed");
+        assert_eq!(norm_local.secret_key_id, "provider_compat-local");
+
+        let compat_remote_http = sample_provider(
+            "compat-bad",
+            ProviderKind::OpenAiCompatible,
+            Some("http://api.example.com/v1"),
+        );
+        assert!(normalize_provider_config(compat_remote_http).is_err());
+
+        let compat_ssrf = sample_provider(
+            "compat-ssrf",
+            ProviderKind::OpenAiCompatible,
+            Some("https://169.254.169.254/latest/meta-data"),
+        );
+        assert!(normalize_provider_config(compat_ssrf).is_err());
+
+        // Caller-supplied secret_key_id is always ignored and derived server-side so no custom
+        // provider can alias "gemini_api_key" or another provider's secret.
+        let mut aliased_secret = sample_provider("openai-1", ProviderKind::OpenAi, None);
+        aliased_secret.secret_key_id = DEFAULT_GEMINI_SECRET_KEY_ID.to_string();
+        let norm_aliased =
+            normalize_provider_config(aliased_secret).expect("server-side secret id derived");
+        assert_eq!(norm_aliased.secret_key_id, "provider_openai-1");
+        assert_ne!(norm_aliased.secret_key_id, DEFAULT_GEMINI_SECRET_KEY_ID);
+
+        let mut traversal_secret = sample_provider("openai-2", ProviderKind::OpenAi, None);
+        traversal_secret.secret_key_id = "../etc/passwd".to_string();
+        let norm_traversal =
+            normalize_provider_config(traversal_secret).expect("caller secret_key_id overwritten");
+        assert_eq!(norm_traversal.secret_key_id, "provider_openai-2");
+    }
+
+    #[test]
+    fn normalize_provider_restricts_local_free_to_local_or_loopback_endpoints() {
+        // Cloud providers must NEVER be allowed to declare LocalFree.
+        for kind in [
+            ProviderKind::Gemini,
+            ProviderKind::OpenAi,
+            ProviderKind::Anthropic,
+            ProviderKind::OpenRouter,
+            ProviderKind::Groq,
+            ProviderKind::DeepSeek,
+        ] {
+            let mut cloud = sample_provider("cloud-1", kind, None);
+            cloud.pricing_tier = PricingTier::LocalFree;
+            let err =
+                normalize_provider_config(cloud).expect_err("cloud provider must reject LocalFree");
+            assert!(matches!(err, EchoError::Configuration { .. }));
+        }
+
+        // Remote OpenAiCompatible must reject LocalFree.
+        let mut remote_compat = sample_provider(
+            "compat-remote",
+            ProviderKind::OpenAiCompatible,
+            Some("https://api.example.com/v1"),
+        );
+        remote_compat.pricing_tier = PricingTier::LocalFree;
+        assert!(matches!(
+            normalize_provider_config(remote_compat),
+            Err(EchoError::Configuration { .. })
+        ));
+
+        // Local engine kinds allow LocalFree.
+        for kind in [
+            ProviderKind::Ollama,
+            ProviderKind::LmStudio,
+            ProviderKind::LlamaCppServer,
+        ] {
+            let mut local = sample_provider("local-1", kind, None);
+            local.pricing_tier = PricingTier::LocalFree;
+            let norm = normalize_provider_config(local).expect("local engine allows LocalFree");
+            assert_eq!(norm.pricing_tier, PricingTier::LocalFree);
+        }
+
+        // Loopback OpenAiCompatible allows LocalFree.
+        for url in [
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:8000/v1",
+            "http://[::1]:8080/v1",
+        ] {
+            let mut loop_compat =
+                sample_provider("compat-loop", ProviderKind::OpenAiCompatible, Some(url));
+            loop_compat.pricing_tier = PricingTier::LocalFree;
+            let norm = normalize_provider_config(loop_compat)
+                .expect("loopback OpenAiCompatible allows LocalFree");
+            assert_eq!(norm.pricing_tier, PricingTier::LocalFree);
+        }
+    }
+
+    #[test]
+    fn live_session_provider_gating_never_silently_switches_providers() {
+        let settings = AppSettings::default();
+        let gemini = ProviderConfig::default_gemini(DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL);
+        assert!(validate_live_session_provider(&settings, &gemini).is_ok());
+
+        for kind in [
+            ProviderKind::OpenAi,
+            ProviderKind::Anthropic,
+            ProviderKind::Groq,
+            ProviderKind::DeepSeek,
+            ProviderKind::OpenRouter,
+            ProviderKind::Ollama,
+        ] {
+            let provider = sample_provider("non-live", kind, None);
+            let err = validate_live_session_provider(&settings, &provider)
+                .expect_err("non-native-audio provider must be rejected");
+            assert!(matches!(err, EchoError::Configuration { .. }));
+            let msg = err.to_string();
+            assert!(msg.contains("Google Gemini Live"));
+            assert!(msg.contains("v0.3.0"));
+        }
+
+        let hybrid_settings = AppSettings {
+            processing_mode: ProcessingMode::Hybrid,
+            ..Default::default()
+        };
+        let err = validate_live_session_provider(&hybrid_settings, &gemini)
+            .expect_err("hybrid mode must be rejected until v0.3.0");
+        assert!(matches!(err, EchoError::Configuration { .. }));
+    }
+
+    #[test]
+    fn redact_with_raw_secret_strips_prefixed_and_custom_keys() {
+        let raw = "custom-unprefixed-secret-987654";
+        let msg = format!("Failed call with key {raw} and sk-ant-api03-abcdef1234567890_xyz");
+        let cleaned = redact_with_raw_secret(&msg, Some(raw));
+        assert!(!cleaned.contains(raw));
+        assert!(!cleaned.contains("sk-ant-api03-abcdef1234567890_xyz"));
+        assert!(cleaned.contains("[REDACTED_API_KEY]"));
+    }
 }

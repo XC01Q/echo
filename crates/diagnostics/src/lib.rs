@@ -299,14 +299,16 @@ impl DiagnosticsEngine {
 /// Mandatory secret redaction for all diagnostic logs and exports.
 /// Strips:
 /// - Google API keys (`AIza[A-Za-z0-9_-]{20,}`)
-/// - `x-goog-api-key` headers/values
+/// - Anthropic (`sk-ant-...`), OpenRouter (`sk-or-...`), OpenAI/DeepSeek (`sk-...`), Groq (`gsk_...`)
+/// - `x-goog-api-key` and `x-api-key` headers/values (case-insensitive)
 /// - `Bearer <token>` authorization headers
 /// - `?key=...` and `&key=...` URL query parameters
 pub fn redact_secrets(input: &str) -> String {
-    let mut s = redact_aiza_keys(input);
-    s = redact_kv_secret(&s, "x-goog-api-key");
+    let mut s = redact_kv_secret(input, "x-goog-api-key");
+    s = redact_kv_secret(&s, "x-api-key");
     s = redact_bearer(&s);
     s = redact_query_key(&s);
+    s = redact_prefixed_keys(&s);
     s
 }
 
@@ -321,25 +323,53 @@ fn is_token_char(b: u8) -> bool {
         || b == b'='
 }
 
-fn is_aiza_char(b: u8) -> bool {
+fn is_key_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-fn redact_aiza_keys(input: &str) -> String {
+fn is_prefix_boundary(bytes: &[u8], i: usize) -> bool {
+    if i == 0 {
+        return true;
+    }
+    let prev = bytes[i - 1];
+    !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-')
+}
+
+fn redact_prefixed_keys(input: &str) -> String {
+    // Ordered longest-prefix-first so `sk-ant-` and `sk-or-` match before `sk-`.
+    const PREFIXES: &[(&[u8], usize, bool)] = &[
+        // (prefix, min_suffix_len, require_boundary)
+        (b"AIza", 20, false),
+        (b"sk-ant-", 8, true),
+        (b"sk-or-", 8, true),
+        (b"sk-", 12, true),
+        (b"gsk_", 12, true),
+    ];
+
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     while i < bytes.len() {
-        if i + 24 <= bytes.len() && &bytes[i..i + 4] == b"AIza" {
-            let mut j = i + 4;
-            while j < bytes.len() && is_aiza_char(bytes[j]) {
-                j += 1;
+        let mut matched_end = None;
+        for &(prefix, min_suffix, require_boundary) in PREFIXES {
+            if i + prefix.len() + min_suffix <= bytes.len()
+                && (!require_boundary || is_prefix_boundary(bytes, i))
+                && &bytes[i..i + prefix.len()] == prefix
+            {
+                let mut j = i + prefix.len();
+                while j < bytes.len() && is_key_char(bytes[j]) {
+                    j += 1;
+                }
+                if j - (i + prefix.len()) >= min_suffix {
+                    matched_end = Some(j);
+                    break;
+                }
             }
-            if j - (i + 4) >= 20 {
-                out.push_str("[REDACTED_API_KEY]");
-                i = j;
-                continue;
-            }
+        }
+        if let Some(end) = matched_end {
+            out.push_str("[REDACTED_API_KEY]");
+            i = end;
+            continue;
         }
         let ch = input[i..].chars().next().unwrap();
         out.push(ch);
@@ -360,7 +390,7 @@ fn redact_kv_secret(input: &str, key_name: &str) -> String {
         out.push_str(&input[idx..after_key]);
 
         let rest = &input[after_key..];
-        let trimmed_ws = rest.trim_start_matches([' ', '\t']);
+        let trimmed_ws = rest.trim_start_matches([' ', '\t', '"', '\'']);
         let ws_len = rest.len() - trimmed_ws.len();
         if let Some(sep_char) = trimmed_ws.chars().next()
             && (sep_char == ':' || sep_char == '=')
@@ -499,5 +529,31 @@ mod tests {
         assert!(!redacted.contains("YWJj+ZGVm/123=="));
         assert!(redacted.contains("&v=1"));
         assert!(redacted.contains(", next"));
+    }
+
+    #[test]
+    fn redacts_multi_provider_keys_and_x_api_key_headers() {
+        let anthropic = ["sk-ant-", "api03-abcdef1234567890_xyz"].concat();
+        let openrouter = ["sk-or-", "v1-9876543210fedcba123456"].concat();
+        let openai = ["sk-proj-", "1234567890abcdef123456"].concat();
+        let deepseek = ["sk-", "0123456789abcdef", "0123456789abcdef"].concat();
+        let groq = ["gsk_", "1234567890abcdef1234567890"].concat();
+        let raw = format!(
+            "err anthropic={anthropic} openrouter={openrouter} openai={openai} \
+             deepseek={deepseek} groq={groq} X-API-Key: custom-secret-val-99 \
+             x-api-key=another_secret_42 \"x-api-key\": \"json-secret-77\" \
+             safe-word=task-1234567890123456"
+        );
+        let redacted = redact_secrets(&raw);
+        assert!(!redacted.contains(&anthropic));
+        assert!(!redacted.contains(&openrouter));
+        assert!(!redacted.contains(&openai));
+        assert!(!redacted.contains(&deepseek));
+        assert!(!redacted.contains(&groq));
+        assert!(!redacted.contains("custom-secret-val-99"));
+        assert!(!redacted.contains("another_secret_42"));
+        assert!(!redacted.contains("json-secret-77"));
+        // Word-boundary check: identifier containing `sk-` must NOT be corrupted.
+        assert!(redacted.contains("safe-word=task-1234567890123456"));
     }
 }

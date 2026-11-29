@@ -1,13 +1,38 @@
 use async_trait::async_trait;
 use echo_core::{EchoError, Result};
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tracing::{debug, info};
 
 pub const KEYRING_SERVICE: &str = "echo-ai";
 pub const KEYRING_ENTRY: &str = "gemini_api_key";
 
+/// Maximum allowed length for a secret entry identifier.
+pub const MAX_SECRET_ENTRY_ID_LEN: usize = 64;
+
 /// Windows Credential Manager `CRED_MAX_CREDENTIAL_BLOB_SIZE` limit (2,560 bytes in UTF-16LE).
 pub const WINDOWS_MAX_CREDENTIAL_BLOB_BYTES: usize = 2560;
+
+/// Validate and sanitize a keyring secret entry identifier (`1..=64` ASCII `[a-zA-Z0-9_-]`).
+pub fn validate_secret_entry_id(entry_id: &str) -> Result<&str> {
+    if entry_id.is_empty() || entry_id.len() > MAX_SECRET_ENTRY_ID_LEN {
+        return Err(EchoError::Configuration {
+            message: format!(
+                "Secret entry ID must be between 1 and {MAX_SECRET_ENTRY_ID_LEN} ASCII characters."
+            ),
+        });
+    }
+    if !entry_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(EchoError::Configuration {
+            message: "Secret entry ID may only contain ASCII letters, digits, '_', and '-'."
+                .to_string(),
+        });
+    }
+    Ok(entry_id)
+}
 
 /// Mask an API key for safe display in UI or logs (never reveals full key).
 /// Examples:
@@ -43,13 +68,18 @@ fn validate_api_key(key: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-/// Abstract secret storage backend for the Gemini API key.
+/// Abstract secret storage backend for provider API keys and tokens.
 #[async_trait]
 pub trait SecretStore: Send + Sync {
     async fn save_api_key(&self, api_key: &str) -> Result<()>;
     async fn load_api_key(&self) -> Result<Option<String>>;
     async fn delete_api_key(&self) -> Result<()>;
     async fn has_api_key(&self) -> Result<bool>;
+
+    async fn save_secret(&self, entry_id: &str, secret: &str) -> Result<()>;
+    async fn load_secret(&self, entry_id: &str) -> Result<Option<String>>;
+    async fn delete_secret(&self, entry_id: &str) -> Result<()>;
+    async fn has_secret(&self, entry_id: &str) -> Result<bool>;
 }
 
 /// OS-native keyring storage:
@@ -82,10 +112,27 @@ impl KeyringSecretStore {
 #[async_trait]
 impl SecretStore for KeyringSecretStore {
     async fn save_api_key(&self, api_key: &str) -> Result<()> {
-        let validated = validate_api_key(api_key)?;
+        self.save_secret(&self.entry, api_key).await
+    }
+
+    async fn load_api_key(&self) -> Result<Option<String>> {
+        self.load_secret(&self.entry).await
+    }
+
+    async fn delete_api_key(&self) -> Result<()> {
+        self.delete_secret(&self.entry).await
+    }
+
+    async fn has_api_key(&self) -> Result<bool> {
+        self.has_secret(&self.entry).await
+    }
+
+    async fn save_secret(&self, entry_id: &str, secret: &str) -> Result<()> {
+        let valid_id = validate_secret_entry_id(entry_id)?.to_string();
+        let validated = validate_api_key(secret)?;
         let masked = mask_api_key(&validated);
         let service = self.service.clone();
-        let entry_name = self.entry.clone();
+        let entry_name = valid_id.clone();
 
         tokio::task::spawn_blocking(move || {
             let entry =
@@ -103,22 +150,22 @@ impl SecretStore for KeyringSecretStore {
             message: format!("Keyring task panicked: {e}"),
         })??;
 
-        info!(masked = %masked, "Saved API key to OS keyring");
+        info!(entry_id = %valid_id, masked = %masked, "Saved secret to OS keyring");
         Ok(())
     }
 
-    async fn load_api_key(&self) -> Result<Option<String>> {
+    async fn load_secret(&self, entry_id: &str) -> Result<Option<String>> {
+        let valid_id = validate_secret_entry_id(entry_id)?.to_string();
         let service = self.service.clone();
-        let entry_name = self.entry.clone();
 
         tokio::task::spawn_blocking(move || {
             let entry =
-                keyring::Entry::new(&service, &entry_name).map_err(|e| EchoError::Storage {
+                keyring::Entry::new(&service, &valid_id).map_err(|e| EchoError::Storage {
                     message: format!("Failed to open OS keyring entry: {e}"),
                 })?;
             match entry.get_password() {
                 Ok(secret) => {
-                    debug!("Loaded API key from OS keyring");
+                    debug!(entry_id = %valid_id, "Loaded secret from OS keyring");
                     Ok(Some(secret))
                 }
                 Err(keyring::Error::NoEntry) => Ok(None),
@@ -133,18 +180,18 @@ impl SecretStore for KeyringSecretStore {
         })?
     }
 
-    async fn delete_api_key(&self) -> Result<()> {
+    async fn delete_secret(&self, entry_id: &str) -> Result<()> {
+        let valid_id = validate_secret_entry_id(entry_id)?.to_string();
         let service = self.service.clone();
-        let entry_name = self.entry.clone();
 
         tokio::task::spawn_blocking(move || {
             let entry =
-                keyring::Entry::new(&service, &entry_name).map_err(|e| EchoError::Storage {
+                keyring::Entry::new(&service, &valid_id).map_err(|e| EchoError::Storage {
                     message: format!("Failed to open OS keyring entry: {e}"),
                 })?;
             match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => {
-                    info!("Deleted API key from OS keyring");
+                    info!(entry_id = %valid_id, "Deleted secret from OS keyring");
                     Ok(())
                 }
                 Err(e) => Err(EchoError::Storage {
@@ -158,15 +205,15 @@ impl SecretStore for KeyringSecretStore {
         })?
     }
 
-    async fn has_api_key(&self) -> Result<bool> {
-        Ok(self.load_api_key().await?.is_some())
+    async fn has_secret(&self, entry_id: &str) -> Result<bool> {
+        Ok(self.load_secret(entry_id).await?.is_some())
     }
 }
 
 /// In-memory secret store for unit and integration tests without touching the OS keyring.
 #[derive(Debug, Default, Clone)]
 pub struct InMemorySecretStore {
-    secret: Arc<RwLock<Option<String>>>,
+    secrets: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl InMemorySecretStore {
@@ -178,28 +225,48 @@ impl InMemorySecretStore {
 #[async_trait]
 impl SecretStore for InMemorySecretStore {
     async fn save_api_key(&self, api_key: &str) -> Result<()> {
-        let validated = validate_api_key(api_key)?;
-        let masked = mask_api_key(&validated);
-        let mut guard = self.secret.write().expect("secret lock");
-        *guard = Some(validated);
-        debug!(masked = %masked, "Saved API key in memory store");
-        Ok(())
+        self.save_secret(KEYRING_ENTRY, api_key).await
     }
 
     async fn load_api_key(&self) -> Result<Option<String>> {
-        let guard = self.secret.read().expect("secret lock");
-        Ok(guard.clone())
+        self.load_secret(KEYRING_ENTRY).await
     }
 
     async fn delete_api_key(&self) -> Result<()> {
-        let mut guard = self.secret.write().expect("secret lock");
-        *guard = None;
-        Ok(())
+        self.delete_secret(KEYRING_ENTRY).await
     }
 
     async fn has_api_key(&self) -> Result<bool> {
-        let guard = self.secret.read().expect("secret lock");
-        Ok(guard.is_some())
+        self.has_secret(KEYRING_ENTRY).await
+    }
+
+    async fn save_secret(&self, entry_id: &str, secret: &str) -> Result<()> {
+        let valid_id = validate_secret_entry_id(entry_id)?;
+        let validated = validate_api_key(secret)?;
+        let masked = mask_api_key(&validated);
+        let mut guard = self.secrets.write().expect("secret lock");
+        guard.insert(valid_id.to_string(), validated);
+        debug!(entry_id = %valid_id, masked = %masked, "Saved secret in memory store");
+        Ok(())
+    }
+
+    async fn load_secret(&self, entry_id: &str) -> Result<Option<String>> {
+        let valid_id = validate_secret_entry_id(entry_id)?;
+        let guard = self.secrets.read().expect("secret lock");
+        Ok(guard.get(valid_id).cloned())
+    }
+
+    async fn delete_secret(&self, entry_id: &str) -> Result<()> {
+        let valid_id = validate_secret_entry_id(entry_id)?;
+        let mut guard = self.secrets.write().expect("secret lock");
+        guard.remove(valid_id);
+        Ok(())
+    }
+
+    async fn has_secret(&self, entry_id: &str) -> Result<bool> {
+        let valid_id = validate_secret_entry_id(entry_id)?;
+        let guard = self.secrets.read().expect("secret lock");
+        Ok(guard.contains_key(valid_id))
     }
 }
 
@@ -245,5 +312,94 @@ mod tests {
         store.delete_api_key().await.unwrap();
         assert!(!store.has_api_key().await.unwrap());
         assert_eq!(store.load_api_key().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn multi_secret_entries_and_entry_id_sanitization() {
+        let store = InMemorySecretStore::new();
+
+        // Valid entry IDs (1..=64 ASCII [a-zA-Z0-9_-])
+        let max_len_id = "a".repeat(MAX_SECRET_ENTRY_ID_LEN);
+        for valid in ["a", "openai_api_key", "provider-1_key", max_len_id.as_str()] {
+            assert!(validate_secret_entry_id(valid).is_ok());
+        }
+
+        // Invalid entry IDs rejected
+        let too_long = "a".repeat(MAX_SECRET_ENTRY_ID_LEN + 1);
+        for invalid in [
+            "",
+            too_long.as_str(),
+            "has space",
+            "../etc/passwd",
+            "foo/bar",
+            "foo:bar",
+            "key.name",
+            "key\0null",
+            "ключ",
+        ] {
+            let err = store
+                .save_secret(invalid, "sk-valid12345678")
+                .await
+                .unwrap_err();
+            assert!(matches!(err, EchoError::Configuration { .. }));
+            assert!(matches!(
+                store.load_secret(invalid).await.unwrap_err(),
+                EchoError::Configuration { .. }
+            ));
+            assert!(matches!(
+                store.delete_secret(invalid).await.unwrap_err(),
+                EchoError::Configuration { .. }
+            ));
+            assert!(matches!(
+                store.has_secret(invalid).await.unwrap_err(),
+                EchoError::Configuration { .. }
+            ));
+        }
+
+        // Backward compatibility: save_api_key maps to "gemini_api_key"
+        store
+            .save_api_key("AIzaSyGeminiKey1234567890")
+            .await
+            .unwrap();
+        assert_eq!(
+            store.load_secret(KEYRING_ENTRY).await.unwrap().as_deref(),
+            Some("AIzaSyGeminiKey1234567890")
+        );
+
+        // Multiple provider secrets are isolated
+        store
+            .save_secret("openai_default", "sk-openai-1234567890")
+            .await
+            .unwrap();
+        store
+            .save_secret("anthropic_default", "sk-ant-1234567890")
+            .await
+            .unwrap();
+
+        assert!(store.has_secret("openai_default").await.unwrap());
+        assert!(store.has_secret("anthropic_default").await.unwrap());
+        assert!(!store.has_secret("groq_default").await.unwrap());
+        assert_eq!(
+            store
+                .load_secret("openai_default")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("sk-openai-1234567890")
+        );
+        assert_eq!(
+            store
+                .load_secret("anthropic_default")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("sk-ant-1234567890")
+        );
+
+        // Deleting one provider key does not affect others or gemini_api_key
+        store.delete_secret("openai_default").await.unwrap();
+        assert!(!store.has_secret("openai_default").await.unwrap());
+        assert!(store.has_secret("anthropic_default").await.unwrap());
+        assert!(store.has_api_key().await.unwrap());
     }
 }

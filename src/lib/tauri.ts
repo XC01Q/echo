@@ -7,9 +7,17 @@ import type {
   AudioProcessInfo,
   ConversationTurn,
   DiagnosticsSnapshot,
+  DiscoveredModel,
   LiveEvent,
   ModelInfo,
   OverlaySettings,
+  PricingTier,
+  ProviderCapabilities,
+  ProviderConfig,
+  ProviderHealth,
+  ProviderKind,
+  ProviderSummary,
+  ProviderUsageSnapshot,
   ScreenTarget,
   SessionRecord,
   UsageSnapshot,
@@ -83,6 +91,10 @@ const DEFAULT_SETTINGS: AppSettings = {
     stop_on_limit: true,
   },
   mute_model_audio_output: true,
+  processing_mode: 'cloud',
+  active_llm_provider_id: 'default-gemini',
+  active_vision_provider_id: 'default-gemini',
+  active_stt_engine: 'gemini_live',
 };
 
 const PREVIEW_MODELS: ModelInfo[] = [
@@ -195,6 +207,185 @@ function maskKey(key: string): string {
   if (key.length <= 8) return '••••••••';
   return `${key.slice(0, 4)}••••••${key.slice(-4)}`;
 }
+
+export function isUpcomingLocalKind(kind: ProviderKind): boolean {
+  return kind === 'ollama' || kind === 'lm_studio' || kind === 'llama_cpp_server';
+}
+
+export function defaultPricingForKind(kind: ProviderKind): PricingTier {
+  switch (kind) {
+    case 'gemini':
+    case 'open_router':
+      return 'verified_free_tier';
+    case 'ollama':
+    case 'lm_studio':
+    case 'llama_cpp_server':
+      return 'local_free';
+    case 'open_ai':
+    case 'anthropic':
+    case 'groq':
+    case 'deep_seek':
+      return 'potentially_paid';
+    case 'open_ai_compatible':
+    default:
+      return 'unknown_pricing';
+  }
+}
+
+export function isLoopbackUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.replace(/\.$/, '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+export function canUseLocalFreePricing(
+  kind: ProviderKind,
+  baseUrl: string | null | undefined
+): boolean {
+  if (isUpcomingLocalKind(kind)) return true;
+  return kind === 'open_ai_compatible' && isLoopbackUrl(baseUrl);
+}
+
+export function defaultCapabilitiesForKind(kind: ProviderKind): ProviderCapabilities {
+  switch (kind) {
+    case 'gemini':
+      return {
+        native_audio: true,
+        text_input: true,
+        text_output: true,
+        vision: true,
+        streaming: true,
+        function_calling: true,
+        session_resumption: true,
+        transcription: true,
+        usage_accounting: true,
+        local_inference: false,
+        model_discovery: true,
+        max_context_tokens: 1_048_576,
+      };
+    case 'open_ai':
+    case 'anthropic':
+    case 'open_router':
+      return {
+        native_audio: false,
+        text_input: true,
+        text_output: true,
+        vision: true,
+        streaming: true,
+        function_calling: true,
+        session_resumption: false,
+        transcription: false,
+        usage_accounting: true,
+        local_inference: false,
+        model_discovery: true,
+        max_context_tokens: 128_000,
+      };
+    case 'groq':
+    case 'deep_seek':
+    case 'open_ai_compatible':
+      return {
+        native_audio: false,
+        text_input: true,
+        text_output: true,
+        vision: false,
+        streaming: true,
+        function_calling: true,
+        session_resumption: false,
+        transcription: false,
+        usage_accounting: true,
+        local_inference: false,
+        model_discovery: true,
+        max_context_tokens: 128_000,
+      };
+    case 'ollama':
+    case 'lm_studio':
+    case 'llama_cpp_server':
+      return {
+        native_audio: false,
+        text_input: true,
+        text_output: true,
+        vision: false,
+        streaming: true,
+        function_calling: false,
+        session_resumption: false,
+        transcription: false,
+        usage_accounting: true,
+        local_inference: true,
+        model_discovery: true,
+        max_context_tokens: 32_768,
+      };
+  }
+}
+
+export function isPaidPricingTier(tier: PricingTier): boolean {
+  return tier === 'potentially_paid' || tier === 'unknown_pricing';
+}
+
+export function isProviderBlockedByFreeOnly(
+  billingTier: AppSettings['billing_tier'],
+  pricingTier: PricingTier
+): boolean {
+  return billingTier === 'free_only' && isPaidPricingTier(pricingTier);
+}
+
+export function canProviderUseVision(provider: ProviderSummary | null | undefined): boolean {
+  return Boolean(provider?.capabilities.vision);
+}
+
+export function canProviderUseNativeAudio(provider: ProviderSummary | null | undefined): boolean {
+  return Boolean(provider?.capabilities.native_audio);
+}
+
+let previewProviders: ProviderConfig[] = [
+  {
+    id: 'default-gemini',
+    name: 'Google Gemini (Default)',
+    kind: 'gemini',
+    enabled: true,
+    base_url: null,
+    default_model: 'gemini-3.8-flash',
+    live_model: 'gemini-3.8-live',
+    pricing_tier: 'verified_free_tier',
+    paid_consent_acknowledged: false,
+    timeout_secs: 30,
+    temperature: 0.4,
+    max_output_tokens: 2048,
+    secret_key_id: 'gemini_api_key',
+  },
+];
+
+const previewProviderSecrets: Record<string, string> = {};
+
+function toProviderSummary(config: ProviderConfig): ProviderSummary {
+  const secret =
+    config.id === 'default-gemini'
+      ? previewProviderSecrets[config.secret_key_id] ?? previewApiKey
+      : previewProviderSecrets[config.secret_key_id] ?? null;
+  return {
+    config: structuredClone(config),
+    capabilities: defaultCapabilitiesForKind(config.kind),
+    has_secret: Boolean(secret),
+    secret_masked: secret ? maskKey(secret) : null,
+  };
+}
+
+let previewProviderUsage: ProviderUsageSnapshot[] = [
+  {
+    provider_id: 'default-gemini',
+    requests_count: 0,
+    prompt_tokens: 0,
+    response_tokens: 0,
+    total_tokens: 0,
+    estimated_cost_usd: 0,
+    is_local_estimate: true,
+    halted_429: false,
+  },
+];
 
 async function call<T>(cmd: string, args?: Record<string, unknown>, fallback?: () => T | Promise<T>): Promise<T> {
   if (isTauriRuntime()) {
@@ -522,4 +713,147 @@ export const echoApi = {
       previewSettings.overlay = overlay;
       return overlay;
     }),
+
+  // AI Providers (v0.2.0)
+  listProviders: () =>
+    call<ProviderSummary[]>('list_providers', undefined, () =>
+      previewProviders.map(toProviderSummary)
+    ),
+  saveProvider: (config: ProviderConfig, apiKey?: string | null) =>
+    call<ProviderSummary>('save_provider', { config, apiKey: apiKey ?? null }, () => {
+      const normalized: ProviderConfig = {
+        ...config,
+        secret_key_id: config.secret_key_id || `provider_${config.id}`,
+      };
+      if (apiKey && apiKey.trim()) {
+        previewProviderSecrets[normalized.secret_key_id] = apiKey.trim();
+        if (normalized.id === 'default-gemini') {
+          previewApiKey = apiKey.trim();
+        }
+      }
+      const idx = previewProviders.findIndex((p) => p.id === normalized.id);
+      if (idx >= 0) {
+        previewProviders[idx] = normalized;
+      } else {
+        previewProviders = [...previewProviders, normalized];
+      }
+      if (!previewProviderUsage.some((u) => u.provider_id === normalized.id)) {
+        previewProviderUsage = [
+          ...previewProviderUsage,
+          {
+            provider_id: normalized.id,
+            requests_count: 0,
+            prompt_tokens: 0,
+            response_tokens: 0,
+            total_tokens: 0,
+            estimated_cost_usd: 0,
+            is_local_estimate: true,
+            halted_429: false,
+          },
+        ];
+      }
+      return toProviderSummary(normalized);
+    }),
+  deleteProvider: (providerId: string) =>
+    call<void>('delete_provider', { providerId }, () => {
+      if (providerId === 'default-gemini') {
+        throw new Error('Cannot delete the built-in default-gemini provider.');
+      }
+      const existing = previewProviders.find((p) => p.id === providerId);
+      if (existing) {
+        delete previewProviderSecrets[existing.secret_key_id];
+      }
+      previewProviders = previewProviders.filter((p) => p.id !== providerId);
+    }),
+  setProviderEnabled: (providerId: string, enabled: boolean) =>
+    call<ProviderSummary>('set_provider_enabled', { providerId, enabled }, () => {
+      const idx = previewProviders.findIndex((p) => p.id === providerId);
+      if (idx < 0) {
+        throw new Error(`Provider "${providerId}" not found.`);
+      }
+      previewProviders[idx] = { ...previewProviders[idx], enabled };
+      return toProviderSummary(previewProviders[idx]);
+    }),
+  testProviderConnection: (providerId: string, apiKey?: string | null) =>
+    call<ProviderHealth>(
+      'test_provider_connection',
+      { providerId, apiKey: apiKey ?? null },
+      () => {
+        const provider = previewProviders.find((p) => p.id === providerId);
+        if (!provider) {
+          return {
+            provider_id: providerId,
+            status: 'unknown',
+            latency_ms: null,
+            message: 'Provider not found.',
+            checked_at: Math.floor(Date.now() / 1000),
+          };
+        }
+        if (!provider.enabled) {
+          return {
+            provider_id: providerId,
+            status: 'disabled',
+            latency_ms: null,
+            message: 'Provider is disabled.',
+            checked_at: Math.floor(Date.now() / 1000),
+          };
+        }
+        const secret =
+          (apiKey && apiKey.trim()) ||
+          (providerId === 'default-gemini' ? previewApiKey : null) ||
+          previewProviderSecrets[provider.secret_key_id];
+        if (!isUpcomingLocalKind(provider.kind) && !secret) {
+          return {
+            provider_id: providerId,
+            status: 'unhealthy',
+            latency_ms: null,
+            message: 'Preview mode: no API key configured for this provider.',
+            checked_at: Math.floor(Date.now() / 1000),
+          };
+        }
+        return {
+          provider_id: providerId,
+          status: 'healthy',
+          latency_ms: 48,
+          message: `Preview mode: ${provider.name} connection verified.`,
+          checked_at: Math.floor(Date.now() / 1000),
+        };
+      }
+    ),
+  discoverProviderModels: (providerId: string) =>
+    call<DiscoveredModel[]>('discover_provider_models', { providerId }, () => {
+      const provider = previewProviders.find((p) => p.id === providerId);
+      if (!provider) return [];
+      const caps = defaultCapabilitiesForKind(provider.kind);
+      if (provider.kind === 'gemini') {
+        return PREVIEW_MODELS.map((m) => ({
+          id: m.id,
+          display_name: m.display_name,
+          provider_id: providerId,
+          capabilities: {
+            ...caps,
+            native_audio: m.supports_native_audio,
+            vision: m.supports_vision,
+          },
+          pricing_tier: m.free_tier_available ? 'verified_free_tier' : 'potentially_paid',
+          deprecated: m.deprecated,
+          notes: m.notes,
+        }));
+      }
+      return [
+        {
+          id: provider.default_model,
+          display_name: provider.default_model,
+          provider_id: providerId,
+          capabilities: caps,
+          pricing_tier: provider.pricing_tier,
+          deprecated: false,
+          notes: `Preview discovered model for ${provider.kind}`,
+        },
+      ];
+    }),
+  getProviderUsage: () =>
+    call<ProviderUsageSnapshot[]>('get_provider_usage', undefined, () =>
+      structuredClone(previewProviderUsage)
+    ),
 };

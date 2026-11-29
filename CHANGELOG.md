@@ -4,6 +4,29 @@ All notable changes to Echo AI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] / [0.2.0]
+
+### Added
+- **Universal AI Provider Engine (`echo-core::provider` & `crates/ai-providers`):**
+  - Added provider-agnostic traits (`AiProvider`, `TextGenerationProvider`, `VisionProvider`, `ModelDiscovery`, `RealtimeAudioProvider`, `SpeechToTextProvider`), `ProcessingMode`, `ProviderKind`, `PricingTier`, and `ProviderCapabilities`.
+  - Implemented `GeminiProviderAdapter` (backward-compatible Gemini Live WebSocket + REST SSE), `AnthropicProvider` (Claude Messages API), and `OpenAiCompatibleProvider` (OpenAI, OpenRouter, Groq, DeepSeek, and Generic OpenAI-Compatible endpoints).
+  - Added `ProviderBundle` factory (`build_provider_bundle`) and offline mock-server contract tests across all provider adapters.
+- **Multi-Provider Billing Guardrails (`quota-manager`):**
+  - Added `PricingTier` classification (`LocalFree`, `VerifiedFreeTier`, `PotentiallyPaid`, `UnknownPricing`), OpenRouter `:free` model detection, and per-provider usage snapshots (`ProviderUsageSnapshot`).
+  - Enforced `FreeOnly` blocking for potentially paid or unverified providers unless explicitly switched to `CreditsPaid`.
+- **Multi-Provider Keyring & Transactional SQLite Migrations (`secure-storage`, `src-tauri`):**
+  - Extended `KeyringSecretStore` and `InMemorySecretStore` with multi-entry `save_secret`/`load_secret`/`delete_secret`/`has_secret` and strict ASCII entry ID validation.
+  - Added transactional `schema_migrations` (`v1_baseline`, `v2_multi_provider`) in `AppDatabase`, creating `ai_providers`, adding `sessions.provider_id`, and seeding `default-gemini` without losing `v0.1.x` data.
+- **Capability-Aware Providers UI (`src/views/ProvidersView.tsx`):**
+  - Added `ProvidersView` for configuring providers, storing per-provider API keys in the OS keyring, running health checks, discovering models, and viewing capability & pricing badges across EN/UK/RU localizations.
+- **Documentation & CI Hardening:**
+  - Added [`docs/AI_PROVIDERS.md`](./docs/AI_PROVIDERS.md) and [`docs/LINUX_RUNTIME_TEST_PLAN.md`](./docs/LINUX_RUNTIME_TEST_PLAN.md).
+  - Updated CI & Security workflow concurrency rules to avoid cancelling `main` branch runs.
+
+### Security
+- **SSRF & Redirect Protection:** Added `validate_provider_base_url` (requiring `https://` for remote hosts, permitting `http://` strictly on loopback for local/compatible engines, and blocking `169.254.0.0/16`, `0.0.0.0/8`, `fe80::/10`, and cloud metadata hostnames) and `redirect::Policy::none()` in `ai_providers::http::build_http_client`.
+- **Extended Secret Redaction:** Expanded `diagnostics::redact_secrets` to scrub `sk-ant-...`, `sk-or-...`, `sk-...`, `gsk_...`, and `x-api-key` in addition to `AIza...`, `x-goog-api-key`, `Bearer`, and `?key=`/`&key=`.
+
 ## [0.1.1] - 2026-11-28
 
 ### Security

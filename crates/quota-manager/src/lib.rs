@@ -1,5 +1,9 @@
-use echo_core::{BillingTier, EchoError, QuotaDecision, Result, UsageLimits, UsageSnapshot};
+use echo_core::{
+    BillingTier, EchoError, PricingTier, ProviderConfig, ProviderKind, ProviderUsageSnapshot,
+    QuotaDecision, Result, UsageLimits, UsageMetadata, UsageSnapshot,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use time::{Date, OffsetDateTime};
 use tracing::{info, warn};
@@ -87,6 +91,44 @@ pub fn is_free_tier_allowed(model_id: &str) -> bool {
     FREE_TIER_ALLOWLIST.contains(&id)
 }
 
+/// Returns true if an OpenRouter model ID carries the verified `:free` tier suffix.
+pub fn is_openrouter_free_model(model_id: &str) -> bool {
+    let trimmed = model_id.trim();
+    trimmed.len() > ":free".len() && trimmed.ends_with(":free")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderBlockKind {
+    Configuration,
+    Billing,
+    Quota,
+}
+
+#[derive(Debug, Clone)]
+struct ProviderUsageEntry {
+    requests_count: u64,
+    prompt_tokens: u64,
+    response_tokens: u64,
+    total_tokens: u64,
+    estimated_cost_usd: f64,
+    halted_429: bool,
+    halt_reason: Option<String>,
+}
+
+impl Default for ProviderUsageEntry {
+    fn default() -> Self {
+        Self {
+            requests_count: 0,
+            prompt_tokens: 0,
+            response_tokens: 0,
+            total_tokens: 0,
+            estimated_cost_usd: 0.0,
+            halted_429: false,
+            halt_reason: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct QuotaState {
     billing_tier: BillingTier,
@@ -104,6 +146,7 @@ struct QuotaState {
     halted_429: bool,
     halt_reason: Option<String>,
     active_session_started_at: Option<OffsetDateTime>,
+    provider_usage: BTreeMap<String, ProviderUsageEntry>,
 }
 
 impl QuotaState {
@@ -124,6 +167,7 @@ impl QuotaState {
             halted_429: false,
             halt_reason: None,
             active_session_started_at: None,
+            provider_usage: BTreeMap::new(),
         }
     }
 
@@ -216,6 +260,7 @@ impl QuotaManager {
         guard.halted_429 = false;
         guard.halt_reason = None;
         guard.active_session_started_at = None;
+        guard.provider_usage.clear();
     }
 
     /// Check whether a model is permitted under the active billing tier.
@@ -407,6 +452,158 @@ impl QuotaManager {
         }
     }
 
+    /// Evaluate whether a request to a specific multi-provider configuration and model may proceed.
+    pub fn check_provider_request(
+        &self,
+        provider: &ProviderConfig,
+        model_id: &str,
+    ) -> QuotaDecision {
+        let mut guard = self.inner.write().expect("quota lock");
+        let now = OffsetDateTime::now_utc();
+        guard.maybe_roll_day(now);
+        Self::evaluate_provider_request(&guard, provider, model_id, now).0
+    }
+
+    /// Enforce multi-provider billing, consent, 429-halt, and local limit policy.
+    pub fn require_provider_request(
+        &self,
+        provider: &ProviderConfig,
+        model_id: &str,
+    ) -> Result<()> {
+        let mut guard = self.inner.write().expect("quota lock");
+        let now = OffsetDateTime::now_utc();
+        guard.maybe_roll_day(now);
+        let (decision, block_kind) =
+            Self::evaluate_provider_request(&guard, provider, model_id, now);
+        match decision {
+            QuotaDecision::Allowed | QuotaDecision::AllowedWithWarning(_) => Ok(()),
+            QuotaDecision::Blocked(reason) => match block_kind {
+                Some(ProviderBlockKind::Configuration) => {
+                    Err(EchoError::Configuration { message: reason })
+                }
+                Some(ProviderBlockKind::Billing) => {
+                    Err(EchoError::BillingBlocked { message: reason })
+                }
+                Some(ProviderBlockKind::Quota) | None => {
+                    Err(EchoError::QuotaExhausted { message: reason })
+                }
+            },
+        }
+    }
+
+    /// Record usage counters and local cost estimate for a specific provider.
+    pub fn record_provider_usage(&self, provider_id: &str, usage: &UsageMetadata) {
+        let mut guard = self.inner.write().expect("quota lock");
+        guard.maybe_roll_day(OffsetDateTime::now_utc());
+
+        let computed_total = if usage.total_tokens > 0 {
+            usage.total_tokens
+        } else {
+            usage.prompt_tokens.saturating_add(usage.response_tokens)
+        };
+        let added_cost = if guard.billing_tier == BillingTier::CreditsPaid {
+            usage
+                .estimated_cost_usd
+                .filter(|c| c.is_finite() && *c > 0.0)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+
+        guard.requests_count += 1;
+        guard.daily_requests_count += 1;
+        guard.prompt_tokens += usage.prompt_tokens;
+        guard.response_tokens += usage.response_tokens;
+        guard.total_tokens += computed_total;
+        guard.estimated_cost_usd += added_cost;
+
+        let entry = guard
+            .provider_usage
+            .entry(provider_id.to_string())
+            .or_default();
+        entry.requests_count += 1;
+        entry.prompt_tokens += usage.prompt_tokens;
+        entry.response_tokens += usage.response_tokens;
+        entry.total_tokens += computed_total;
+        entry.estimated_cost_usd += added_cost;
+    }
+
+    /// Trip hard-stop on HTTP 429 for a specific provider without auto-retry or key rotation.
+    pub fn trip_provider_429(&self, provider_id: &str, detail: impl Into<String>) -> EchoError {
+        let msg = detail.into();
+        let reason = format!(
+            "Provider '{provider_id}' rate/quota limit reached (429): {msg}. Stopped without auto-retry or key rotation."
+        );
+        let mut guard = self.inner.write().expect("quota lock");
+        let entry = guard
+            .provider_usage
+            .entry(provider_id.to_string())
+            .or_default();
+        entry.halted_429 = true;
+        entry.halt_reason = Some(reason.clone());
+        warn!(provider_id = %provider_id, reason = %msg, "QuotaManager tripped per-provider 429 hard-stop");
+        EchoError::QuotaExhausted { message: reason }
+    }
+
+    /// Clear a per-provider 429 halt state ONLY when explicitly requested by the user.
+    pub fn clear_provider_halt(&self, provider_id: &str) {
+        let mut guard = self.inner.write().expect("quota lock");
+        if let Some(entry) = guard.provider_usage.get_mut(provider_id) {
+            entry.halted_429 = false;
+            entry.halt_reason = None;
+        }
+    }
+
+    /// Return real-time per-provider usage snapshots (`is_local_estimate` is ALWAYS `true`).
+    pub fn provider_usage_snapshots(&self) -> Vec<ProviderUsageSnapshot> {
+        let guard = self.inner.read().expect("quota lock");
+        guard
+            .provider_usage
+            .iter()
+            .map(|(provider_id, entry)| ProviderUsageSnapshot {
+                provider_id: provider_id.clone(),
+                requests_count: entry.requests_count,
+                prompt_tokens: entry.prompt_tokens,
+                response_tokens: entry.response_tokens,
+                total_tokens: entry.total_tokens,
+                estimated_cost_usd: entry.estimated_cost_usd,
+                is_local_estimate: true,
+                halted_429: entry.halted_429,
+            })
+            .collect()
+    }
+
+    /// Restore persisted per-provider usage snapshots on startup.
+    pub fn restore_provider_usage(&self, snapshots: Vec<ProviderUsageSnapshot>) {
+        let mut guard = self.inner.write().expect("quota lock");
+        for snap in snapshots {
+            let cost = if snap.estimated_cost_usd.is_finite() && snap.estimated_cost_usd >= 0.0 {
+                snap.estimated_cost_usd
+            } else {
+                0.0
+            };
+            guard.provider_usage.insert(
+                snap.provider_id,
+                ProviderUsageEntry {
+                    requests_count: snap.requests_count,
+                    prompt_tokens: snap.prompt_tokens,
+                    response_tokens: snap.response_tokens,
+                    total_tokens: snap.total_tokens,
+                    estimated_cost_usd: cost,
+                    halted_429: snap.halted_429,
+                    halt_reason: if snap.halted_429 {
+                        Some(
+                            "Provider halted after HTTP 429 RESOURCE_EXHAUSTED (persisted)."
+                                .to_string(),
+                        )
+                    } else {
+                        None
+                    },
+                },
+            );
+        }
+    }
+
     /// Return a real-time local usage snapshot (`is_local_estimate` is ALWAYS `true`).
     pub fn snapshot(&self) -> UsageSnapshot {
         let mut guard = self.inner.write().expect("quota lock");
@@ -457,6 +654,170 @@ impl QuotaManager {
         }
 
         QuotaDecision::Allowed
+    }
+
+    fn is_eligible_for_local_free(provider: &ProviderConfig) -> bool {
+        if provider.kind.is_local() {
+            return true;
+        }
+        if provider.kind == ProviderKind::OpenAiCompatible {
+            return provider
+                .effective_base_url()
+                .map(|raw| echo_core::is_loopback_provider_url(raw, provider.kind))
+                .unwrap_or(false);
+        }
+        false
+    }
+
+    fn evaluate_provider_request(
+        state: &QuotaState,
+        provider: &ProviderConfig,
+        model_id: &str,
+        now: OffsetDateTime,
+    ) -> (QuotaDecision, Option<ProviderBlockKind>) {
+        if !provider.enabled {
+            return (
+                QuotaDecision::Blocked(format!("Provider '{}' is disabled.", provider.name)),
+                Some(ProviderBlockKind::Configuration),
+            );
+        }
+
+        if let Some(entry) = state.provider_usage.get(&provider.id)
+            && entry.halted_429
+        {
+            return (
+                QuotaDecision::Blocked(entry.halt_reason.clone().unwrap_or_else(|| {
+                    format!(
+                        "Provider '{}' halted due to HTTP 429 (no auto-retry).",
+                        provider.id
+                    )
+                })),
+                Some(ProviderBlockKind::Quota),
+            );
+        }
+
+        if provider.kind == ProviderKind::Gemini && state.halted_429 {
+            return (
+                QuotaDecision::Blocked(state.halt_reason.clone().unwrap_or_else(|| {
+                    "Quota halted due to HTTP 429 RESOURCE_EXHAUSTED (no auto-retry).".to_string()
+                })),
+                Some(ProviderBlockKind::Quota),
+            );
+        }
+
+        let trimmed_model = model_id.trim();
+        if trimmed_model.is_empty() {
+            return (
+                QuotaDecision::Blocked("Model ID cannot be empty.".to_string()),
+                Some(ProviderBlockKind::Configuration),
+            );
+        }
+
+        // LocalFree is permitted ONLY for local inference engines or loopback OpenAiCompatible URLs.
+        if provider.pricing_tier == PricingTier::LocalFree {
+            if Self::is_eligible_for_local_free(provider) {
+                return (QuotaDecision::Allowed, None);
+            }
+            return (
+                QuotaDecision::Blocked(format!(
+                    "Provider '{}' cannot use LocalFree pricing because it is not a local engine or loopback endpoint.",
+                    provider.name
+                )),
+                Some(ProviderBlockKind::Billing),
+            );
+        }
+
+        match state.billing_tier {
+            BillingTier::FreeOnly => match provider.pricing_tier {
+                PricingTier::LocalFree => {
+                    unreachable!("LocalFree handled before billing tier match")
+                }
+                PricingTier::VerifiedFreeTier => match provider.kind {
+                    ProviderKind::Gemini => {
+                        if let QuotaDecision::Blocked(reason) =
+                            Self::evaluate_model(state, trimmed_model)
+                        {
+                            return (
+                                QuotaDecision::Blocked(reason),
+                                Some(ProviderBlockKind::Billing),
+                            );
+                        }
+                    }
+                    ProviderKind::OpenRouter => {
+                        if !is_openrouter_free_model(trimmed_model) {
+                            return (
+                                QuotaDecision::Blocked(format!(
+                                    "OpenRouter model '{trimmed_model}' is not a verified ':free' model and is blocked in Free Only mode."
+                                )),
+                                Some(ProviderBlockKind::Billing),
+                            );
+                        }
+                    }
+                    ProviderKind::Ollama
+                    | ProviderKind::LmStudio
+                    | ProviderKind::LlamaCppServer => {}
+                    _ => {
+                        return (
+                            QuotaDecision::Blocked(format!(
+                                "Provider '{}' ({:?}) is not a verified Free Tier cloud provider and is blocked in Free Only mode.",
+                                provider.name, provider.kind
+                            )),
+                            Some(ProviderBlockKind::Billing),
+                        );
+                    }
+                },
+                PricingTier::PotentiallyPaid => {
+                    return (
+                        QuotaDecision::Blocked(format!(
+                            "Provider '{}' is marked potentially paid and is blocked in Free Only mode.",
+                            provider.name
+                        )),
+                        Some(ProviderBlockKind::Billing),
+                    );
+                }
+                PricingTier::UnknownPricing => {
+                    return (
+                        QuotaDecision::Blocked(format!(
+                            "Provider '{}' has unknown pricing and is blocked in Free Only mode.",
+                            provider.name
+                        )),
+                        Some(ProviderBlockKind::Billing),
+                    );
+                }
+            },
+            BillingTier::CreditsPaid => {
+                if matches!(
+                    provider.pricing_tier,
+                    PricingTier::PotentiallyPaid | PricingTier::UnknownPricing
+                ) && !provider.paid_consent_acknowledged
+                {
+                    return (
+                        QuotaDecision::Blocked(format!(
+                            "Provider '{}' requires explicit paid consent acknowledgment before use.",
+                            provider.name
+                        )),
+                        Some(ProviderBlockKind::Billing),
+                    );
+                }
+            }
+        }
+
+        if let Some(reason) = Self::check_limits_exceeded(state, now) {
+            if state.limits.stop_on_limit {
+                return (
+                    QuotaDecision::Blocked(reason),
+                    Some(ProviderBlockKind::Quota),
+                );
+            } else {
+                return (QuotaDecision::AllowedWithWarning(reason), None);
+            }
+        }
+
+        if let Some(warning) = Self::check_soft_warning(state) {
+            return (QuotaDecision::AllowedWithWarning(warning), None);
+        }
+
+        (QuotaDecision::Allowed, None)
     }
 
     fn check_limits_exceeded(state: &QuotaState, now: OffsetDateTime) -> Option<String> {
@@ -692,5 +1053,327 @@ mod tests {
         assert_eq!(after_reset.total_tokens, 0);
         assert_eq!(after_reset.requests_count, 0);
         assert_eq!(after_reset.estimated_cost_usd, 0.0);
+    }
+
+    fn make_provider(
+        id: &str,
+        kind: ProviderKind,
+        enabled: bool,
+        pricing_tier: PricingTier,
+        paid_consent_acknowledged: bool,
+    ) -> ProviderConfig {
+        ProviderConfig {
+            id: id.to_string(),
+            name: format!("Test {id}"),
+            kind,
+            enabled,
+            base_url: ProviderConfig::default_base_url(kind).map(str::to_string),
+            default_model: "default-model".to_string(),
+            live_model: None,
+            pricing_tier,
+            paid_consent_acknowledged,
+            timeout_secs: 60,
+            temperature: None,
+            max_output_tokens: None,
+            secret_key_id: format!("{id}_key"),
+        }
+    }
+
+    #[test]
+    fn provider_request_enforces_disabled_local_free_only_and_paid_consent() {
+        let qm_free = QuotaManager::default();
+        assert_eq!(qm_free.billing_tier(), BillingTier::FreeOnly);
+
+        // Disabled provider -> Blocked (Configuration error)
+        let disabled = make_provider(
+            "ollama-off",
+            ProviderKind::Ollama,
+            false,
+            PricingTier::LocalFree,
+            false,
+        );
+        assert!(matches!(
+            qm_free.check_provider_request(&disabled, "llama3"),
+            QuotaDecision::Blocked(_)
+        ));
+        assert!(matches!(
+            qm_free.require_provider_request(&disabled, "llama3"),
+            Err(EchoError::Configuration { .. })
+        ));
+
+        // LocalFree -> Allowed in FreeOnly without consent
+        let local = make_provider(
+            "ollama-local",
+            ProviderKind::Ollama,
+            true,
+            PricingTier::LocalFree,
+            false,
+        );
+        assert_eq!(
+            qm_free.check_provider_request(&local, "llama3.2:latest"),
+            QuotaDecision::Allowed
+        );
+        assert!(
+            qm_free
+                .require_provider_request(&local, "llama3.2:latest")
+                .is_ok()
+        );
+
+        // FreeOnly + Gemini allowlist -> Allowed; paid Gemini model -> BillingBlocked
+        let gemini = ProviderConfig::default_gemini("gemini-3.8-live", "gemini-3.8-flash");
+        assert_eq!(
+            qm_free.check_provider_request(&gemini, "gemini-3.8-flash"),
+            QuotaDecision::Allowed
+        );
+        assert!(matches!(
+            qm_free
+                .require_provider_request(&gemini, "gemini-2.5-flash-native-audio-preview-12-2025"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        // FreeOnly + OpenRouter VerifiedFreeTier -> allows `:free`, blocks non-`:free`
+        let openrouter_free = make_provider(
+            "openrouter-free",
+            ProviderKind::OpenRouter,
+            true,
+            PricingTier::VerifiedFreeTier,
+            false,
+        );
+        assert_eq!(
+            qm_free
+                .check_provider_request(&openrouter_free, "meta-llama/llama-3.3-70b-instruct:free"),
+            QuotaDecision::Allowed
+        );
+        assert!(matches!(
+            qm_free.require_provider_request(&openrouter_free, "openai/gpt-4o"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        // FreeOnly blocks PotentiallyPaid and UnknownPricing even if consent is true
+        let openai_paid = make_provider(
+            "openai",
+            ProviderKind::OpenAi,
+            true,
+            PricingTier::PotentiallyPaid,
+            true,
+        );
+        assert!(matches!(
+            qm_free.require_provider_request(&openai_paid, "gpt-4o-mini"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        let custom_unknown = make_provider(
+            "custom",
+            ProviderKind::OpenAiCompatible,
+            true,
+            PricingTier::UnknownPricing,
+            true,
+        );
+        assert!(matches!(
+            qm_free.require_provider_request(&custom_unknown, "my-model"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        // CreditsPaid requires paid_consent_acknowledged == true for PotentiallyPaid / UnknownPricing
+        let qm_paid = QuotaManager::new(BillingTier::CreditsPaid, UsageLimits::default());
+        let openai_unconsented = make_provider(
+            "openai",
+            ProviderKind::OpenAi,
+            true,
+            PricingTier::PotentiallyPaid,
+            false,
+        );
+        assert!(matches!(
+            qm_paid.require_provider_request(&openai_unconsented, "gpt-4o-mini"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        let custom_unconsented = make_provider(
+            "custom",
+            ProviderKind::OpenAiCompatible,
+            true,
+            PricingTier::UnknownPricing,
+            false,
+        );
+        assert!(matches!(
+            qm_paid.require_provider_request(&custom_unconsented, "custom-llm"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        // Consented PotentiallyPaid and UnknownPricing succeed in CreditsPaid
+        assert!(
+            qm_paid
+                .require_provider_request(&openai_paid, "gpt-4o-mini")
+                .is_ok()
+        );
+        assert!(
+            qm_paid
+                .require_provider_request(&custom_unknown, "my-model")
+                .is_ok()
+        );
+        // VerifiedFreeTier & LocalFree also succeed in CreditsPaid without paid consent
+        assert!(
+            qm_paid
+                .require_provider_request(&gemini, "gemini-3.8-flash")
+                .is_ok()
+        );
+        assert!(qm_paid.require_provider_request(&local, "llama3").is_ok());
+    }
+
+    #[test]
+    fn per_provider_usage_halt_isolation_and_restore() {
+        let qm = QuotaManager::new(BillingTier::CreditsPaid, UsageLimits::default());
+        let openai = make_provider(
+            "openai-1",
+            ProviderKind::OpenAi,
+            true,
+            PricingTier::PotentiallyPaid,
+            true,
+        );
+        let anthropic = make_provider(
+            "anthropic-1",
+            ProviderKind::Anthropic,
+            true,
+            PricingTier::PotentiallyPaid,
+            true,
+        );
+
+        qm.record_provider_usage(
+            "openai-1",
+            &UsageMetadata {
+                prompt_tokens: 1000,
+                response_tokens: 500,
+                total_tokens: 1500,
+                estimated_cost_usd: Some(0.012),
+                is_local_estimate: true,
+            },
+        );
+        let err = qm.trip_provider_429("openai-1", "rate limit exceeded");
+        assert!(matches!(err, EchoError::QuotaExhausted { .. }));
+
+        // openai-1 is halted, but anthropic-1 remains allowed
+        assert!(matches!(
+            qm.require_provider_request(&openai, "gpt-4o-mini"),
+            Err(EchoError::QuotaExhausted { .. })
+        ));
+        assert!(
+            qm.require_provider_request(&anthropic, "claude-3-5-sonnet")
+                .is_ok()
+        );
+
+        let snaps = qm.provider_usage_snapshots();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].provider_id, "openai-1");
+        assert_eq!(snaps[0].requests_count, 1);
+        assert_eq!(snaps[0].prompt_tokens, 1000);
+        assert_eq!(snaps[0].response_tokens, 500);
+        assert_eq!(snaps[0].total_tokens, 1500);
+        assert!((snaps[0].estimated_cost_usd - 0.012).abs() < 1e-9);
+        assert!(snaps[0].is_local_estimate);
+        assert!(snaps[0].halted_429);
+
+        // Restore into a fresh QuotaManager
+        let qm2 = QuotaManager::new(BillingTier::CreditsPaid, UsageLimits::default());
+        qm2.restore_provider_usage(snaps);
+        assert!(matches!(
+            qm2.require_provider_request(&openai, "gpt-4o-mini"),
+            Err(EchoError::QuotaExhausted { .. })
+        ));
+
+        // Clear provider halt restores access
+        qm2.clear_provider_halt("openai-1");
+        assert!(qm2.require_provider_request(&openai, "gpt-4o-mini").is_ok());
+        let restored = qm2.provider_usage_snapshots();
+        assert!(!restored[0].halted_429);
+        assert!(restored[0].is_local_estimate);
+    }
+
+    #[test]
+    fn local_free_blocks_cloud_and_remote_compat_but_allows_local_and_loopback() {
+        let qm_free = QuotaManager::default();
+        let qm_paid = QuotaManager::new(BillingTier::CreditsPaid, UsageLimits::default());
+
+        // Cloud provider spoofing LocalFree must be blocked even in FreeOnly or CreditsPaid
+        let spoofed_openai = make_provider(
+            "openai-spoof",
+            ProviderKind::OpenAi,
+            true,
+            PricingTier::LocalFree,
+            true,
+        );
+        assert!(matches!(
+            qm_free.require_provider_request(&spoofed_openai, "gpt-4o"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+        assert!(matches!(
+            qm_paid.require_provider_request(&spoofed_openai, "gpt-4o"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        // Remote OpenAiCompatible with LocalFree must be blocked
+        let mut remote_compat = make_provider(
+            "remote-compat",
+            ProviderKind::OpenAiCompatible,
+            true,
+            PricingTier::LocalFree,
+            false,
+        );
+        remote_compat.base_url = Some("https://api.example.com/v1".to_string());
+        assert!(matches!(
+            qm_free.require_provider_request(&remote_compat, "custom-llm"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        // OpenAiCompatible with no base_url and LocalFree must be blocked
+        let missing_url_compat = make_provider(
+            "missing-compat",
+            ProviderKind::OpenAiCompatible,
+            true,
+            PricingTier::LocalFree,
+            false,
+        );
+        assert!(matches!(
+            qm_free.require_provider_request(&missing_url_compat, "custom-llm"),
+            Err(EchoError::BillingBlocked { .. })
+        ));
+
+        // Local engines (Ollama, LmStudio, LlamaCppServer) with LocalFree are allowed
+        for (id, kind) in [
+            ("ollama", ProviderKind::Ollama),
+            ("lmstudio", ProviderKind::LmStudio),
+            ("llamacpp", ProviderKind::LlamaCppServer),
+        ] {
+            let local = make_provider(id, kind, true, PricingTier::LocalFree, false);
+            assert_eq!(
+                qm_free.check_provider_request(&local, "local-model"),
+                QuotaDecision::Allowed
+            );
+            assert!(
+                qm_free
+                    .require_provider_request(&local, "local-model")
+                    .is_ok()
+            );
+        }
+
+        // Loopback OpenAiCompatible with LocalFree is allowed
+        for loopback_url in [
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:11434/v1",
+            "http://[::1]:8080/v1",
+        ] {
+            let mut loopback_compat = make_provider(
+                "loopback-compat",
+                ProviderKind::OpenAiCompatible,
+                true,
+                PricingTier::LocalFree,
+                false,
+            );
+            loopback_compat.base_url = Some(loopback_url.to_string());
+            assert_eq!(
+                qm_free.check_provider_request(&loopback_compat, "local-model"),
+                QuotaDecision::Allowed,
+                "Expected loopback URL {loopback_url} to be allowed for LocalFree"
+            );
+        }
     }
 }

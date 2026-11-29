@@ -71,7 +71,7 @@ pub enum EchoError {
     #[error("Invalid configuration: {message}")]
     Configuration { message: String },
 
-    #[error("Gemini API protocol error: {message}")]
+    #[error("API protocol error: {message}")]
     Protocol { message: String },
 
     #[error("Internal error: {message}")]
@@ -117,7 +117,7 @@ impl EchoError {
         let (code, recovery_hint) = match self {
             Self::Authentication { .. } => (
                 "AUTH_INVALID_KEY",
-                Some("Verify your Google AI Studio API key in Settings.".to_string()),
+                Some("Verify your AI provider API key in Settings.".to_string()),
             ),
             Self::QuotaExhausted { .. } => (
                 "QUOTA_EXCEEDED",

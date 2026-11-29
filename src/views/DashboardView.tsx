@@ -1,16 +1,24 @@
 import React from 'react';
-import { Activity, Cpu, Headphones, KeyRound, Play, Sparkles } from 'lucide-react';
+import { Activity, Cpu, Headphones, KeyRound, Play, Shield, Sparkles } from 'lucide-react';
 import type { TranslationDict } from '../i18n';
-import type { ApiKeyStatus, AppSettings, SessionRecord, UsageSnapshot } from '../types/echo';
+import type {
+  ApiKeyStatus,
+  AppSettings,
+  ProviderSummary,
+  SessionRecord,
+  UsageSnapshot,
+} from '../types/echo';
+import { CapabilityBadges } from './ProvidersView';
 
 interface DashboardViewProps {
   settings: AppSettings;
   keyStatus: ApiKeyStatus;
   usage: UsageSnapshot;
   sessions: SessionRecord[];
+  providers: ProviderSummary[];
   t: TranslationDict;
   onStartListening: () => void;
-  onNavigate: (tab: 'live' | 'settings' | 'history' | 'usage' | 'models') => void;
+  onNavigate: (tab: 'live' | 'settings' | 'history' | 'usage' | 'models' | 'providers') => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -18,10 +26,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   keyStatus,
   usage,
   sessions,
+  providers,
   t,
   onStartListening,
   onNavigate,
 }) => {
+  const activeProvider =
+    providers.find((p) => p.config.id === settings.active_llm_provider_id) ??
+    providers.find((p) => p.config.id === 'default-gemini') ??
+    null;
+
+  const privacyBadge =
+    settings.processing_mode === 'offline'
+      ? t.providers.privacyOfflineBadge
+      : settings.processing_mode === 'hybrid'
+        ? t.providers.privacyHybridBadge
+        : t.providers.privacyCloudBadge;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -62,15 +83,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
 
         <button
-          onClick={() => onNavigate('models')}
+          onClick={() => onNavigate('providers')}
           className="echo-surface border rounded-xl p-4 text-left hover:border-indigo-500/50 transition"
         >
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs echo-text-muted">{t.dashboard.selectedModels}</span>
             <Cpu className="w-4 h-4 text-indigo-400" />
           </div>
-          <div className="font-semibold text-sm truncate">{settings.live_model}</div>
-          <div className="text-xs echo-text-muted mt-1 truncate">{settings.text_model}</div>
+          <div className="font-semibold text-sm truncate">
+            {activeProvider ? activeProvider.config.name : settings.live_model}
+          </div>
+          <div className="text-xs echo-text-muted mt-1 truncate">
+            {activeProvider ? activeProvider.config.default_model : settings.text_model}
+          </div>
         </button>
 
         <button
@@ -154,7 +179,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {t.settings.billingSection}:{' '}
               {settings.billing_tier === 'free_only' ? t.common.freeOnly : t.common.creditsPaid}
             </div>
+            <div className="text-xs echo-text-muted flex items-center gap-1.5 pt-1">
+              <Shield className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{privacyBadge}</span>
+            </div>
           </div>
+          {activeProvider && (
+            <CapabilityBadges capabilities={activeProvider.capabilities} t={t} />
+          )}
           <p className="text-xs echo-text-muted">{t.dashboard.estimateDisclaimer}</p>
         </div>
       </div>

@@ -1,11 +1,17 @@
 import React, { useState } from 'react';
 import { AlertTriangle, RotateCcw, ShieldCheck } from 'lucide-react';
 import type { TranslationDict } from '../i18n';
-import type { AppSettings, UsageLimits, UsageSnapshot } from '../types/echo';
+import type {
+  AppSettings,
+  ProviderUsageSnapshot,
+  UsageLimits,
+  UsageSnapshot,
+} from '../types/echo';
 
 interface UsageViewProps {
   settings: AppSettings;
   usage: UsageSnapshot;
+  providerUsage: ProviderUsageSnapshot[];
   t: TranslationDict;
   onUpdateSettings: (next: AppSettings) => Promise<void>;
   onResetUsage: () => Promise<void>;
@@ -14,6 +20,7 @@ interface UsageViewProps {
 export const UsageView: React.FC<UsageViewProps> = ({
   settings,
   usage,
+  providerUsage,
   t,
   onUpdateSettings,
   onResetUsage,
@@ -69,6 +76,63 @@ export const UsageView: React.FC<UsageViewProps> = ({
           </div>
         ))}
       </div>
+
+      <section className="echo-surface border rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">{t.usage.providerBreakdownTitle}</h2>
+          <span className="text-[11px] echo-text-muted">{t.usage.localEstimateNotice}</span>
+        </div>
+        {providerUsage.length === 0 ? (
+          <div className="text-sm echo-text-muted py-4 text-center">
+            {t.usage.noProviderUsage}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] echo-text-muted">
+                  <th className="py-2 pr-3">{t.usage.providerCol}</th>
+                  <th className="py-2 pr-3">{t.usage.requestsCol}</th>
+                  <th className="py-2 pr-3">{t.usage.promptTokensCol}</th>
+                  <th className="py-2 pr-3">{t.usage.responseTokensCol}</th>
+                  <th className="py-2 pr-3">{t.usage.totalTokensCol}</th>
+                  <th className="py-2 pr-3">{t.usage.estCostCol}</th>
+                  <th className="py-2">{t.usage.statusCol}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {providerUsage.map((row) => (
+                  <tr
+                    key={row.provider_id}
+                    className="border-b border-[var(--border-subtle)] last:border-0"
+                  >
+                    <td className="py-2 pr-3 font-medium">{row.provider_id}</td>
+                    <td className="py-2 pr-3">{row.requests_count}</td>
+                    <td className="py-2 pr-3">{row.prompt_tokens}</td>
+                    <td className="py-2 pr-3">{row.response_tokens}</td>
+                    <td className="py-2 pr-3">{row.total_tokens}</td>
+                    <td className="py-2 pr-3">
+                      ${row.estimated_cost_usd.toFixed(4)}
+                      {row.is_local_estimate ? ' (est.)' : ''}
+                    </td>
+                    <td className="py-2">
+                      {row.halted_429 ? (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                          {t.usage.halted429Badge}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          {t.usage.normalStatus}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <form onSubmit={handleSaveLimits} className="echo-surface border rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-2">

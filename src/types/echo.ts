@@ -4,6 +4,95 @@ export type UiLanguage = 'en' | 'uk' | 'ru';
 
 export type BillingTier = 'free_only' | 'credits_paid';
 
+export type ProcessingMode = 'cloud' | 'hybrid' | 'offline';
+
+export type ProviderKind =
+  | 'gemini'
+  | 'open_ai'
+  | 'anthropic'
+  | 'open_router'
+  | 'groq'
+  | 'deep_seek'
+  | 'open_ai_compatible'
+  | 'ollama'
+  | 'lm_studio'
+  | 'llama_cpp_server';
+
+export type PricingTier =
+  | 'local_free'
+  | 'verified_free_tier'
+  | 'potentially_paid'
+  | 'unknown_pricing';
+
+export interface ProviderCapabilities {
+  native_audio: boolean;
+  text_input: boolean;
+  text_output: boolean;
+  vision: boolean;
+  streaming: boolean;
+  function_calling: boolean;
+  session_resumption: boolean;
+  transcription: boolean;
+  usage_accounting: boolean;
+  local_inference: boolean;
+  model_discovery: boolean;
+  max_context_tokens: number | null;
+}
+
+export interface ProviderConfig {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  enabled: boolean;
+  base_url: string | null;
+  default_model: string;
+  live_model: string | null;
+  pricing_tier: PricingTier;
+  paid_consent_acknowledged: boolean;
+  timeout_secs: number;
+  temperature: number | null;
+  max_output_tokens: number | null;
+  secret_key_id: string;
+}
+
+export interface ProviderSummary {
+  config: ProviderConfig;
+  capabilities: ProviderCapabilities;
+  has_secret: boolean;
+  secret_masked: string | null;
+}
+
+export type ProviderHealthStatus = 'unknown' | 'healthy' | 'degraded' | 'unhealthy' | 'disabled';
+
+export interface ProviderHealth {
+  provider_id: string;
+  status: ProviderHealthStatus;
+  latency_ms: number | null;
+  message: string;
+  checked_at: number;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  display_name: string;
+  provider_id: string;
+  capabilities: ProviderCapabilities;
+  pricing_tier: PricingTier;
+  deprecated: boolean;
+  notes: string;
+}
+
+export interface ProviderUsageSnapshot {
+  provider_id: string;
+  requests_count: number;
+  prompt_tokens: number;
+  response_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  is_local_estimate: boolean;
+  halted_429: boolean;
+}
+
 export type SessionState =
   | 'idle'
   | 'connecting'
@@ -131,6 +220,10 @@ export interface AppSettings {
   privacy: PrivacySettings;
   usage_limits: UsageLimits;
   mute_model_audio_output: boolean;
+  processing_mode: ProcessingMode;
+  active_llm_provider_id: string | null;
+  active_vision_provider_id: string | null;
+  active_stt_engine: string;
 }
 
 export interface ApiKeyStatus {
