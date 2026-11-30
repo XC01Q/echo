@@ -354,6 +354,20 @@ pub enum ProviderHealthStatus {
     Disabled,
 }
 
+/// Health and discovery status of a local loopback inference server
+/// (Ollama, LM Studio, or llama.cpp `llama-server`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LocalLlmEngineStatus {
+    pub kind: ProviderKind,
+    pub name: String,
+    pub base_url: String,
+    pub reachable: bool,
+    pub loading: bool,
+    pub status_message: String,
+    pub models: Vec<String>,
+    pub latency_ms: Option<u64>,
+}
+
 /// Result of a provider health or connectivity check.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProviderHealth {
@@ -658,6 +672,47 @@ pub fn is_loopback_provider_url(raw: &str, kind: ProviderKind) -> bool {
         .unwrap_or(false)
 }
 
+/// Strictly validate a URL for `Strict Offline` mode:
+/// - Must be `http://` or `https://`
+/// - Must not contain embedded credentials (`user:pass@...`)
+/// - Host MUST be strictly loopback (`localhost`, `127.0.0.1`, `[::1]`)
+pub fn validate_strict_offline_url(raw: &str) -> crate::Result<Url> {
+    let parsed = validate_provider_base_url(raw, ProviderKind::LlamaCppServer)?;
+    let Some(host) = parsed.host() else {
+        return Err(ProviderError::InvalidUrl(
+            "Strict Offline URL must include a loopback host.".into(),
+        )
+        .into());
+    };
+    if !is_loopback_host(&host) {
+        return Err(ProviderError::InvalidUrl(format!(
+            "Strict Offline mode blocks non-loopback host '{host}'. Only localhost, 127.0.0.1, or [::1] are permitted."
+        ))
+        .into());
+    }
+    Ok(parsed)
+}
+
+/// Strictly validate that a `ProviderConfig` is safe for `Strict Offline` mode:
+/// rejects non-local `ProviderKind`s and any non-loopback URLs.
+pub fn validate_strict_offline_provider(config: &ProviderConfig) -> crate::Result<Url> {
+    if !config.kind.is_local() {
+        return Err(ProviderError::Configuration(format!(
+            "Strict Offline mode rejects non-local provider '{}' ({}). Select Ollama, LM Studio, or llama.cpp Server.",
+            config.name,
+            config.kind.display_name()
+        ))
+        .into());
+    }
+    let raw_url = config.effective_base_url().ok_or_else(|| {
+        EchoError::from(ProviderError::InvalidUrl(format!(
+            "Local provider '{}' requires a loopback base URL.",
+            config.name
+        )))
+    })?;
+    validate_strict_offline_url(raw_url)
+}
+
 /// Validate a provider base URL against SSRF, plaintext remote traffic, and credential leakage.
 ///
 /// Rules:
@@ -951,5 +1006,57 @@ mod tests {
             "https://api.openai.com/v1",
             ProviderKind::OpenAiCompatible
         ));
+    }
+
+    #[test]
+    fn strict_offline_validation_allows_only_local_providers_on_loopback() {
+        for good in [
+            "http://127.0.0.1:11434",
+            "http://localhost:1234/v1",
+            "http://[::1]:8080/v1",
+            "https://127.0.0.1:8443/v1",
+        ] {
+            assert!(
+                validate_strict_offline_url(good).is_ok(),
+                "expected loopback {good} to pass"
+            );
+        }
+
+        for bad in [
+            "https://api.openai.com/v1",
+            "https://192.168.1.20:11434",
+            "http://192.168.1.20:11434",
+            "https://user:pass@localhost:11434",
+            "file:///tmp/model.gguf",
+        ] {
+            assert!(
+                validate_strict_offline_url(bad).is_err(),
+                "expected non-loopback/unsafe {bad} to fail"
+            );
+        }
+
+        let local_ollama = ProviderConfig {
+            id: "offline-ollama".into(),
+            name: "Ollama".into(),
+            kind: ProviderKind::Ollama,
+            enabled: true,
+            base_url: Some("http://127.0.0.1:11434".into()),
+            default_model: "qwen2.5:3b".into(),
+            live_model: None,
+            pricing_tier: PricingTier::LocalFree,
+            paid_consent_acknowledged: false,
+            timeout_secs: 30,
+            temperature: None,
+            max_output_tokens: None,
+            secret_key_id: "provider_offline_ollama".into(),
+        };
+        assert!(validate_strict_offline_provider(&local_ollama).is_ok());
+
+        let mut remote_ollama = local_ollama.clone();
+        remote_ollama.base_url = Some("https://ollama.example.com".into());
+        assert!(validate_strict_offline_provider(&remote_ollama).is_err());
+
+        let cloud_gemini = ProviderConfig::default_gemini("gemini-live", "gemini-flash");
+        assert!(validate_strict_offline_provider(&cloud_gemini).is_err());
     }
 }

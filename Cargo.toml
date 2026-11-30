@@ -8,6 +8,7 @@ members = [
     "crates/gemini-client",
     "crates/ai-providers",
     "crates/local-stt",
+    "crates/local-llm",
     "crates/session-manager",
     "crates/quota-manager",
     "crates/screen-capture",
@@ -49,6 +50,7 @@ audio-linux = { path = "crates/audio-linux" }
 gemini-client = { path = "crates/gemini-client" }
 ai-providers = { path = "crates/ai-providers" }
 local-stt = { path = "crates/local-stt" }
+local-llm = { path = "crates/local-llm" }
 session-manager = { path = "crates/session-manager" }
 quota-manager = { path = "crates/quota-manager" }
 screen-capture = { path = "crates/screen-capture" }

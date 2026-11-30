@@ -261,6 +261,93 @@ export interface LocalSttStatus {
   latency_ms: number | null;
 }
 
+export type PerformancePreset = 'eco' | 'balanced' | 'performance' | 'custom';
+
+export interface OfflineAiSettings {
+  strict_offline: boolean;
+  performance_preset: PerformancePreset;
+  models_dir: string | null;
+  active_llm_model_id: string | null;
+  gpu_layers: number | null;
+  context_length: number | null;
+  allow_lan_local_endpoints: boolean;
+}
+
+export interface LocalLlmEngineStatus {
+  kind: ProviderKind;
+  name: string;
+  base_url: string;
+  reachable: boolean;
+  loading: boolean;
+  status_message: string;
+  models: string[];
+  latency_ms: number | null;
+}
+
+export type VulkanDeviceType = 'integrated_gpu' | 'discrete_gpu' | 'cpu' | 'other';
+
+export interface VulkanDeviceInfo {
+  name: string;
+  device_type: VulkanDeviceType;
+  vendor_id: number;
+  is_uma_apu: boolean;
+  is_amd_radeon_780m: boolean;
+  vulkan_api_version: string;
+  total_heap_mb: number | null;
+  available_heap_mb: number | null;
+}
+
+export interface HardwareProfile {
+  cpu_brand: string;
+  physical_cores: number;
+  logical_cores: number;
+  total_ram_mb: number;
+  available_ram_mb: number;
+  os_name: string;
+  vulkan_available: boolean;
+  vulkan_devices: VulkanDeviceInfo[];
+  recommended_preset: PerformancePreset;
+  recommended_whisper_model: string;
+  recommended_llm_quant: string;
+  advisory_notes: string[];
+}
+
+export type MemoryBudgetSeverity = 'ok' | 'warning' | 'critical';
+
+export interface MemoryBudgetCheck {
+  total_ram_mb: number;
+  available_ram_mb: number;
+  budget_limit_mb: number;
+  whisper_ram_mb: number;
+  llm_ram_mb: number;
+  kv_cache_mb: number;
+  total_ai_mb: number;
+  utilization_pct: number;
+  fits_safely: boolean;
+  severity: MemoryBudgetSeverity;
+  message: string;
+}
+
+export type LocalLlmModelSource = 'catalog' | 'imported';
+
+export interface LocalLlmModelEntry {
+  id: string;
+  filename: string;
+  display_name: string;
+  quantization: string;
+  parameter_size: string;
+  size_bytes: number;
+  ram_required_mb: number;
+  license: string;
+  recommended: boolean;
+  installed: boolean;
+  installed_path: string | null;
+  installed_bytes: number | null;
+  download_url: string | null;
+  sha256: string | null;
+  source: LocalLlmModelSource;
+}
+
 export interface AppSettings {
   onboarding_completed: boolean;
   billing_tier: BillingTier;
@@ -290,6 +377,7 @@ export interface AppSettings {
   active_stt_engine: string;
   vad: VadSettings;
   local_stt: LocalSttSettings;
+  offline_settings: OfflineAiSettings;
 }
 
 export interface ApiKeyStatus {

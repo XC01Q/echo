@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,24 +10,28 @@ import {
   Mic,
   Plus,
   RefreshCw,
+  Server,
   Shield,
   ShieldAlert,
   Trash2,
   Wifi,
+  Zap,
 } from 'lucide-react';
 import type { TranslationDict } from '../i18n';
 import {
   canUseLocalFreePricing,
+  defaultBaseUrlForLocalKind,
   defaultCapabilitiesForKind,
   defaultPricingForKind,
   echoApi,
+  isLocalProviderKind,
   isPaidPricingTier,
   isProviderBlockedByFreeOnly,
-  isUpcomingLocalKind,
 } from '../lib/tauri';
 import type {
   AppSettings,
   DiscoveredModel,
+  LocalLlmEngineStatus,
   LocalSttBackendKind,
   PricingTier,
   ProcessingMode,
@@ -164,6 +168,24 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
   const [discoveredById, setDiscoveredById] = useState<Record<string, DiscoveredModel[]>>({});
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [localEngines, setLocalEngines] = useState<LocalLlmEngineStatus[]>([]);
+  const [scanningEngines, setScanningEngines] = useState(false);
+
+  const scanLocalEngines = async () => {
+    setScanningEngines(true);
+    try {
+      const detected = await echoApi.detectLocalLlmEngines();
+      setLocalEngines(detected);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setScanningEngines(false);
+    }
+  };
+
+  useEffect(() => {
+    scanLocalEngines().catch(() => undefined);
+  }, []);
 
   const selectedSummary = useMemo(
     () => providers.find((p) => p.config.id === selectedId) ?? null,
@@ -213,13 +235,43 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
       base_url:
         kind === 'open_ai_compatible'
           ? prev.base_url || 'https://api.example.com/v1'
-          : isUpcomingLocalKind(kind)
-            ? prev.base_url || 'http://127.0.0.1:11434/v1'
+          : isLocalProviderKind(kind)
+            ? defaultBaseUrlForLocalKind(kind)
             : null,
       default_model: defaultModelForKind(kind),
       live_model: kind === 'gemini' ? prev.live_model || 'gemini-3.8-live' : null,
       pricing_tier: defaultPricingForKind(kind),
     }));
+  };
+
+  const handleSetupLocalEngine = async (engine: LocalLlmEngineStatus) => {
+    setErrorMsg(null);
+    setBusyAction(`setup-${engine.kind}`);
+    try {
+      const created = await echoApi.createOfflineProviderPreset(
+        engine.kind,
+        engine.base_url,
+        engine.models[0] ?? null
+      );
+      await refreshProviders();
+      setIsCreating(false);
+      setSelectedId(created.id);
+      setDraft(structuredClone(created));
+      const nextStt =
+        settings.active_stt_engine === 'gemini_live'
+          ? settings.local_stt.backend
+          : settings.active_stt_engine;
+      await onUpdateSettings({
+        ...settings,
+        processing_mode: 'offline',
+        active_stt_engine: nextStt,
+        active_llm_provider_id: created.id,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -313,15 +365,38 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
 
   const handleModeSelect = async (mode: ProcessingMode) => {
     let nextSttEngine = settings.active_stt_engine;
-    if (mode === 'hybrid' && nextSttEngine === 'gemini_live') {
+    let nextLlmId = settings.active_llm_provider_id;
+    if ((mode === 'hybrid' || mode === 'offline') && nextSttEngine === 'gemini_live') {
       nextSttEngine = settings.local_stt.backend;
     } else if (mode === 'cloud' && nextSttEngine !== 'gemini_live') {
       nextSttEngine = 'gemini_live';
+    }
+    if (mode === 'offline') {
+      const current = providers.find((p) => p.config.id === nextLlmId);
+      if (!current || !isLocalProviderKind(current.config.kind)) {
+        const firstLocal = providers.find(
+          (p) => p.config.enabled && isLocalProviderKind(p.config.kind)
+        );
+        if (firstLocal) {
+          nextLlmId = firstLocal.config.id;
+        }
+      }
+    } else {
+      const current = providers.find((p) => p.config.id === nextLlmId);
+      if (current && isLocalProviderKind(current.config.kind)) {
+        const fallbackCloud =
+          providers.find((p) => p.config.id === 'default-gemini') ??
+          providers.find((p) => p.config.enabled && !isLocalProviderKind(p.config.kind));
+        if (fallbackCloud) {
+          nextLlmId = fallbackCloud.config.id;
+        }
+      }
     }
     await onUpdateSettings({
       ...settings,
       processing_mode: mode,
       active_stt_engine: nextSttEngine,
+      active_llm_provider_id: nextLlmId,
     });
   };
 
@@ -352,9 +427,14 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
       id: 'offline',
       title: t.providers.modeOffline,
       desc: t.providers.modeOfflineDesc,
-      upcoming: true,
     },
   ];
+
+  const selectableLlmProviders = providers.filter((p) =>
+    settings.processing_mode === 'offline'
+      ? p.config.enabled && isLocalProviderKind(p.config.kind)
+      : p.config.enabled && !isLocalProviderKind(p.config.kind)
+  );
 
   return (
     <div className="space-y-6">
@@ -412,6 +492,113 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
             </div>
           </div>
         )}
+
+        {settings.processing_mode === 'offline' && (
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <Shield className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-semibold text-emerald-300">{t.providers.offlinePrivacyTitle}</div>
+                <p className="text-emerald-200/90">{t.providers.offlinePrivacyBanner}</p>
+              </div>
+            </div>
+            <label className="flex items-center justify-between gap-3 pt-2 border-t border-emerald-500/20 cursor-pointer">
+              <div>
+                <div className="font-medium text-emerald-200">{t.providers.strictOfflineToggle}</div>
+                <div className="text-[11px] text-emerald-200/75">{t.providers.strictOfflineDesc}</div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.offline_settings.strict_offline}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ...settings,
+                    offline_settings: {
+                      ...settings.offline_settings,
+                      strict_offline: e.target.checked,
+                    },
+                  })
+                }
+                className="w-4 h-4 accent-emerald-500"
+              />
+            </label>
+          </div>
+        )}
+      </section>
+
+      {/* Local Inference Engines (Auto-Detect & 1-Click Setup) */}
+      <section className="echo-surface border rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-emerald-400" />
+            <h2 className="font-semibold">{t.providers.localEnginesTitle}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => scanLocalEngines().catch(() => undefined)}
+            disabled={scanningEngines}
+            className="px-3 py-1.5 rounded-lg echo-surface-elevated border text-xs font-medium flex items-center gap-1.5 hover:border-indigo-500/50 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${scanningEngines ? 'animate-spin' : ''}`} />
+            {t.providers.scanLocalEngines}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {localEngines.map((eng) => {
+            const badgeClass = eng.reachable
+              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+              : eng.loading
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                : 'bg-slate-500/15 text-slate-300 border-slate-500/30';
+            const badgeText = eng.reachable
+              ? t.providers.engineReachable
+              : eng.loading
+                ? t.providers.engineLoading
+                : t.providers.engineUnreachable;
+
+            return (
+              <div
+                key={`${eng.kind}-${eng.base_url}`}
+                className="p-4 rounded-xl echo-surface-elevated border border-[var(--border-subtle)] space-y-3 flex flex-col justify-between"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm">{eng.name}</span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full border ${badgeClass}`}>
+                      {badgeText}
+                      {eng.latency_ms !== null ? ` · ${eng.latency_ms}ms` : ''}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono echo-text-muted truncate">{eng.base_url}</div>
+                  <p className="text-[11px] echo-text-muted">{eng.status_message}</p>
+                  {eng.models.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {eng.models.slice(0, 4).map((m) => (
+                        <span
+                          key={m}
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono"
+                        >
+                          {m}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleSetupLocalEngine(eng)}
+                  disabled={busyAction === `setup-${eng.kind}`}
+                  className="w-full px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-medium flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  {t.providers.setupAndActivate}
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </section>
 
       {/* Engine Selectors */}
@@ -466,14 +653,17 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
               }}
               className="w-full px-3 py-2 rounded-lg echo-surface-elevated border text-sm"
             >
-              {providers
-                .filter((p) => p.config.enabled && !isUpcomingLocalKind(p.config.kind))
-                .map((p) => (
-                  <option key={p.config.id} value={p.config.id}>
-                    {p.config.name} ({p.config.default_model})
-                  </option>
-                ))}
+              {selectableLlmProviders.map((p) => (
+                <option key={p.config.id} value={p.config.id}>
+                  {p.config.name} ({p.config.default_model})
+                </option>
+              ))}
             </select>
+            {settings.processing_mode === 'offline' && selectableLlmProviders.length === 0 && (
+              <span className="block text-[11px] text-amber-300">
+                {t.providers.noLocalProvidersHint}
+              </span>
+            )}
           </label>
 
           <label className="space-y-1">
@@ -482,14 +672,15 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
               {t.providers.visionEngine}
             </span>
             <select
-              value={settings.active_vision_provider_id ?? ''}
+              value={settings.processing_mode === 'offline' ? '' : settings.active_vision_provider_id ?? ''}
+              disabled={settings.processing_mode === 'offline'}
               onChange={(e) =>
                 onUpdateSettings({
                   ...settings,
                   active_vision_provider_id: e.target.value || null,
                 })
               }
-              className="w-full px-3 py-2 rounded-lg echo-surface-elevated border text-sm"
+              className="w-full px-3 py-2 rounded-lg echo-surface-elevated border text-sm disabled:opacity-50"
             >
               <option value="">{t.providers.noneDisabled}</option>
               {visionProviders.map((p) => (
@@ -636,8 +827,8 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
             )}
           </div>
 
-          {isUpcomingLocalKind(draft.kind) && (
-            <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+          {isLocalProviderKind(draft.kind) && (
+            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200">
               {t.providers.upcomingLocalInfo}
             </div>
           )}
@@ -677,7 +868,7 @@ export const ProvidersView: React.FC<ProvidersViewProps> = ({
               </select>
             </label>
 
-            {(draft.kind === 'open_ai_compatible' || isUpcomingLocalKind(draft.kind)) && (
+            {(draft.kind === 'open_ai_compatible' || isLocalProviderKind(draft.kind)) && (
               <label className="space-y-1 md:col-span-2">
                 <span className="text-xs echo-text-muted">{t.providers.baseUrl}</span>
                 <input

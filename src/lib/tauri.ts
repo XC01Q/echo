@@ -8,13 +8,19 @@ import type {
   ConversationTurn,
   DiagnosticsSnapshot,
   DiscoveredModel,
+  HardwareProfile,
   LiveEvent,
+  LocalLlmEngineStatus,
+  LocalLlmModelEntry,
   LocalSttModel,
   LocalSttSettings,
   LocalSttStatus,
+  MemoryBudgetCheck,
   ModelDownloadProgress,
   ModelInfo,
+  OfflineAiSettings,
   OverlaySettings,
+  PerformancePreset,
   PricingTier,
   ProviderCapabilities,
   ProviderConfig,
@@ -63,6 +69,16 @@ export const DEFAULT_LOCAL_STT_SETTINGS: LocalSttSettings = {
   hybrid_send_images: false,
   question_debounce_ms: 900,
   context_window_turns: 12,
+};
+
+export const DEFAULT_OFFLINE_AI_SETTINGS: OfflineAiSettings = {
+  strict_offline: true,
+  performance_preset: 'balanced',
+  models_dir: null,
+  active_llm_model_id: null,
+  gpu_layers: null,
+  context_length: null,
+  allow_lan_local_endpoints: false,
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -125,6 +141,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   active_stt_engine: 'gemini_live',
   vad: { ...DEFAULT_VAD_SETTINGS },
   local_stt: { ...DEFAULT_LOCAL_STT_SETTINGS },
+  offline_settings: { ...DEFAULT_OFFLINE_AI_SETTINGS },
 };
 
 const PREVIEW_MODELS: ModelInfo[] = [
@@ -238,8 +255,23 @@ function maskKey(key: string): string {
   return `${key.slice(0, 4)}••••••${key.slice(-4)}`;
 }
 
-export function isUpcomingLocalKind(kind: ProviderKind): boolean {
+export function isLocalProviderKind(kind: ProviderKind): boolean {
   return kind === 'ollama' || kind === 'lm_studio' || kind === 'llama_cpp_server';
+}
+
+export const isUpcomingLocalKind = isLocalProviderKind;
+
+export function defaultBaseUrlForLocalKind(kind: ProviderKind): string {
+  switch (kind) {
+    case 'ollama':
+      return 'http://127.0.0.1:11434';
+    case 'lm_studio':
+      return 'http://127.0.0.1:1234/v1';
+    case 'llama_cpp_server':
+      return 'http://127.0.0.1:9931';
+    default:
+      return 'http://127.0.0.1:11434';
+  }
 }
 
 export function defaultPricingForKind(kind: ProviderKind): PricingTier {
@@ -417,15 +449,40 @@ export function clampVadSettings(vad: VadSettings): VadSettings {
   };
 }
 
-export function canStartHybridSession(settings: AppSettings): boolean {
-  if (settings.processing_mode !== 'hybrid') return false;
-  if (!settings.active_llm_provider_id) return false;
+function hasValidLocalSttConfig(settings: AppSettings): boolean {
   if (!settings.local_stt.model_id.trim()) return false;
   if (settings.local_stt.backend === 'whisper_server') {
     return isLoopbackUrl(settings.local_stt.server_url);
   }
   if (settings.local_stt.backend === 'whisper_cli') {
     return Boolean(settings.local_stt.cli_path?.trim());
+  }
+  return true;
+}
+
+export function canStartHybridSession(settings: AppSettings): boolean {
+  if (settings.processing_mode !== 'hybrid') return false;
+  if (!settings.active_llm_provider_id) return false;
+  return hasValidLocalSttConfig(settings);
+}
+
+export function canStartOfflineSession(
+  settings: AppSettings,
+  providers: ProviderSummary[]
+): boolean {
+  if (settings.processing_mode !== 'offline') return false;
+  if (!hasValidLocalSttConfig(settings)) return false;
+  const activeProvider = providers.find(
+    (p) => p.config.id === settings.active_llm_provider_id && p.config.enabled
+  );
+  if (!activeProvider || !isLocalProviderKind(activeProvider.config.kind)) {
+    return false;
+  }
+  if (settings.offline_settings.strict_offline) {
+    const endpoint =
+      activeProvider.config.base_url?.trim() ||
+      defaultBaseUrlForLocalKind(activeProvider.config.kind);
+    return isLoopbackUrl(endpoint);
   }
   return true;
 }
@@ -553,6 +610,124 @@ const PREVIEW_STT_MODELS_CATALOG: LocalSttModel[] = [
 
 let previewSttModels: LocalSttModel[] = structuredClone(PREVIEW_STT_MODELS_CATALOG);
 const previewDownloadCancelled = new Set<string>();
+
+const PREVIEW_LLM_MODELS_CATALOG: LocalLlmModelEntry[] = [
+  {
+    id: 'qwen2.5-3b-instruct-q4_k_m',
+    filename: 'qwen2.5-3b-instruct-q4_k_m.gguf',
+    display_name: 'Qwen 2.5 3B Instruct (Q4_K_M — Fast)',
+    quantization: 'Q4_K_M',
+    parameter_size: '3B',
+    size_bytes: 2_104_860_000,
+    ram_required_mb: 3_100,
+    license: 'Apache-2.0',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url:
+      'https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf',
+    sha256: null,
+    source: 'catalog',
+  },
+  {
+    id: 'qwen2.5-7b-instruct-q4_k_m',
+    filename: 'qwen2.5-7b-instruct-q4_k_m.gguf',
+    display_name: 'Qwen 2.5 7B Instruct (Q4_K_M — Recommended)',
+    quantization: 'Q4_K_M',
+    parameter_size: '7B',
+    size_bytes: 4_683_070_000,
+    ram_required_mb: 5_800,
+    license: 'Apache-2.0',
+    recommended: true,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url:
+      'https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf',
+    sha256: null,
+    source: 'catalog',
+  },
+  {
+    id: 'llama-3.2-3b-instruct-q4_k_m',
+    filename: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    display_name: 'Llama 3.2 3B Instruct (Q4_K_M)',
+    quantization: 'Q4_K_M',
+    parameter_size: '3B',
+    size_bytes: 2_019_370_000,
+    ram_required_mb: 3_000,
+    license: 'Llama-3.2 Community License',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url:
+      'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    sha256: null,
+    source: 'catalog',
+  },
+  {
+    id: 'mistral-7b-instruct-v0.3-q4_k_m',
+    filename: 'Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
+    display_name: 'Mistral 7B Instruct v0.3 (Q4_K_M)',
+    quantization: 'Q4_K_M',
+    parameter_size: '7B',
+    size_bytes: 4_372_810_000,
+    ram_required_mb: 5_500,
+    license: 'Apache-2.0',
+    recommended: false,
+    installed: false,
+    installed_path: null,
+    installed_bytes: null,
+    download_url:
+      'https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/main/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf',
+    sha256: null,
+    source: 'catalog',
+  },
+];
+
+let previewLlmModels: LocalLlmModelEntry[] = structuredClone(PREVIEW_LLM_MODELS_CATALOG);
+const previewLlmDownloadCancelled = new Set<string>();
+
+async function runPreviewDownload<T extends { id: string; size_bytes: number }>(
+  modelId: string,
+  catalog: T[],
+  cancelledSet: Set<string>,
+  onProgress: (progress: ModelDownloadProgress) => void,
+  onComplete: (model: T, idx: number) => T
+): Promise<T> {
+  cancelledSet.delete(modelId);
+  const idx = catalog.findIndex((m) => m.id === modelId);
+  if (idx < 0) {
+    throw new Error(`Unknown model "${modelId}".`);
+  }
+  const model = catalog[idx];
+  const total = model.size_bytes;
+  const steps = 4;
+  for (let step = 1; step <= steps; step++) {
+    if (cancelledSet.has(modelId)) {
+      onProgress({
+        model_id: modelId,
+        downloaded_bytes: Math.round((total * (step - 1)) / steps),
+        total_bytes: total,
+        status: 'cancelled',
+        error: null,
+      });
+      throw new Error(`Download cancelled for "${modelId}".`);
+    }
+    onProgress({
+      model_id: modelId,
+      downloaded_bytes: Math.round((total * step) / steps),
+      total_bytes: total,
+      status: step === steps ? 'completed' : 'downloading',
+      error: null,
+    });
+    if (step < steps) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+  return structuredClone(onComplete(model, idx));
+}
 
 let previewProviders: ProviderConfig[] = [
   {
@@ -724,9 +899,17 @@ export const echoApi = {
     previewSessions = [
       {
         id,
-        title: 'Preview Live Session',
+        title:
+          previewSettings.processing_mode === 'offline'
+            ? 'Preview Offline Session'
+            : previewSettings.processing_mode === 'hybrid'
+              ? 'Preview Hybrid Session'
+              : 'Preview Live Session',
         mode: previewSettings.app_mode,
-        model_id: previewSettings.live_model,
+        model_id:
+          previewSettings.processing_mode === 'offline'
+            ? previewSettings.offline_settings.active_llm_model_id ?? 'local-offline-llm'
+            : previewSettings.live_model,
         workspace_id: previewSettings.active_workspace_id,
         started_at: Math.floor(Date.now() / 1000),
         ended_at: null,
@@ -1084,44 +1267,22 @@ export const echoApi = {
       channel.onmessage = onProgress;
       return invoke<LocalSttModel>('download_stt_model', { modelId, onProgress: channel });
     }
-    previewDownloadCancelled.delete(modelId);
-    const idx = previewSttModels.findIndex((m) => m.id === modelId);
-    if (idx < 0) {
-      throw new Error(`Unknown STT model "${modelId}".`);
-    }
-    const model = previewSttModels[idx];
-    const total = model.size_bytes;
-    const steps = 4;
-    for (let step = 1; step <= steps; step++) {
-      if (previewDownloadCancelled.has(modelId)) {
-        onProgress({
-          model_id: modelId,
-          downloaded_bytes: Math.round((total * (step - 1)) / steps),
-          total_bytes: total,
-          status: 'cancelled',
-          error: null,
-        });
-        throw new Error(`Download cancelled for "${modelId}".`);
+    return runPreviewDownload(
+      modelId,
+      previewSttModels,
+      previewDownloadCancelled,
+      onProgress,
+      (model, idx) => {
+        const updated: LocalSttModel = {
+          ...model,
+          installed: true,
+          installed_path: `preview://models/${model.filename}`,
+          installed_bytes: model.size_bytes,
+        };
+        previewSttModels[idx] = updated;
+        return updated;
       }
-      onProgress({
-        model_id: modelId,
-        downloaded_bytes: Math.round((total * step) / steps),
-        total_bytes: total,
-        status: step === steps ? 'completed' : 'downloading',
-        error: null,
-      });
-      if (step < steps) {
-        await new Promise((resolve) => setTimeout(resolve, 15));
-      }
-    }
-    const updated: LocalSttModel = {
-      ...model,
-      installed: true,
-      installed_path: `preview://models/${model.filename}`,
-      installed_bytes: total,
-    };
-    previewSttModels[idx] = updated;
-    return structuredClone(updated);
+    );
   },
   cancelModelDownload: (modelId: string) =>
     call<void>('cancel_model_download', { modelId }, () => {
@@ -1212,4 +1373,264 @@ export const echoApi = {
         latency_ms: 18,
       };
     }),
+
+  // Offline AI, Local LLM Engines & Hardware Profiling (v0.4.0)
+  detectLocalLlmEngines: () =>
+    call<LocalLlmEngineStatus[]>('detect_local_llm_engines', undefined, () => [
+      {
+        kind: 'ollama',
+        name: 'Ollama',
+        base_url: 'http://127.0.0.1:11434',
+        reachable: true,
+        loading: false,
+        status_message: 'Preview mode: Ollama detected with 2 local models.',
+        models: ['qwen2.5:7b-instruct-q4_K_M', 'llama3.2:3b'],
+        latency_ms: 12,
+      },
+      {
+        kind: 'lm_studio',
+        name: 'LM Studio',
+        base_url: 'http://127.0.0.1:1234/v1',
+        reachable: false,
+        loading: false,
+        status_message: 'Preview mode: LM Studio server not running on 127.0.0.1:1234.',
+        models: [],
+        latency_ms: null,
+      },
+      {
+        kind: 'llama_cpp_server',
+        name: 'llama.cpp Server',
+        base_url: 'http://127.0.0.1:9931',
+        reachable: false,
+        loading: false,
+        status_message: 'Preview mode: llama-server not running on 127.0.0.1:9931.',
+        models: [],
+        latency_ms: null,
+      },
+    ]),
+  getHardwareProfile: () =>
+    call<HardwareProfile>('get_hardware_profile', undefined, () => ({
+      cpu_brand: 'AMD Ryzen 7 7840HS (Preview)',
+      physical_cores: 8,
+      logical_cores: 16,
+      total_ram_mb: 32_768,
+      available_ram_mb: 22_528,
+      os_name: typeof navigator !== 'undefined' ? navigator.platform || 'Unknown OS' : 'Preview OS',
+      vulkan_available: true,
+      vulkan_devices: [
+        {
+          name: 'AMD Radeon 780M Graphics (Preview)',
+          device_type: 'integrated_gpu',
+          vendor_id: 0x1002,
+          is_uma_apu: true,
+          is_amd_radeon_780m: true,
+          vulkan_api_version: '1.3.275',
+          total_heap_mb: 16_384,
+          available_heap_mb: 14_336,
+        },
+      ],
+      recommended_preset: 'balanced',
+      recommended_whisper_model: 'ggml-large-v3-turbo-q5_0',
+      recommended_llm_quant: 'Q4_K_M',
+      advisory_notes: [
+        'AMD Radeon 780M UMA APU detected: keeping AI memory <= 60% of system RAM preserves >= 4 GB OS headroom.',
+      ],
+    })),
+  checkOfflineMemoryBudget: (
+    whisperRamMb: number,
+    llmRamMb: number,
+    kvCacheMb: number,
+    preset?: PerformancePreset | null
+  ) =>
+    call<MemoryBudgetCheck>(
+      'check_offline_memory_budget',
+      {
+        whisperRamMb,
+        llmRamMb,
+        kvCacheMb,
+        preset: preset ?? null,
+      },
+      () => {
+        const totalRamMb = 32_768;
+        const availableRamMb = 22_528;
+        const effectivePreset = preset ?? previewSettings.offline_settings.performance_preset;
+        const limitRatio =
+          effectivePreset === 'eco' ? 0.45 : effectivePreset === 'performance' ? 0.72 : 0.6;
+        const osHeadroomCap = Math.max(0, totalRamMb - 4096);
+        const budgetLimitMb = Math.min(Math.round(totalRamMb * limitRatio), osHeadroomCap);
+        const totalAiMb = whisperRamMb + llmRamMb + kvCacheMb;
+        const utilizationPct = Number(((totalAiMb / totalRamMb) * 100).toFixed(1));
+        const fitsSafely = totalAiMb <= budgetLimitMb && totalAiMb <= availableRamMb;
+        const severity: MemoryBudgetCheck['severity'] = !fitsSafely
+          ? 'critical'
+          : totalAiMb > budgetLimitMb * 0.85
+            ? 'warning'
+            : 'ok';
+        const message =
+          severity === 'ok'
+            ? `Fits comfortably within ${effectivePreset} budget (${totalAiMb} MB / ${budgetLimitMb} MB).`
+            : severity === 'warning'
+              ? `Near ${effectivePreset} RAM budget limit (${totalAiMb} MB / ${budgetLimitMb} MB).`
+              : `Exceeds safe RAM budget (${totalAiMb} MB > ${Math.min(budgetLimitMb, availableRamMb)} MB). Lower preset or pick a smaller quant.`;
+        return {
+          total_ram_mb: totalRamMb,
+          available_ram_mb: availableRamMb,
+          budget_limit_mb: budgetLimitMb,
+          whisper_ram_mb: whisperRamMb,
+          llm_ram_mb: llmRamMb,
+          kv_cache_mb: kvCacheMb,
+          total_ai_mb: totalAiMb,
+          utilization_pct: utilizationPct,
+          fits_safely: fitsSafely,
+          severity,
+          message,
+        };
+      }
+    ),
+  listLocalLlmModels: () =>
+    call<LocalLlmModelEntry[]>('list_local_llm_models', undefined, () =>
+      structuredClone(previewLlmModels)
+    ),
+  downloadLocalLlmModel: async (
+    modelId: string,
+    onProgress: (progress: ModelDownloadProgress) => void
+  ): Promise<LocalLlmModelEntry> => {
+    if (isTauriRuntime()) {
+      const channel = new Channel<ModelDownloadProgress>();
+      channel.onmessage = onProgress;
+      return invoke<LocalLlmModelEntry>('download_local_llm_model', {
+        modelId,
+        onProgress: channel,
+      });
+    }
+    return runPreviewDownload(
+      modelId,
+      previewLlmModels,
+      previewLlmDownloadCancelled,
+      onProgress,
+      (model, idx) => {
+        const updated: LocalLlmModelEntry = {
+          ...model,
+          installed: true,
+          installed_path: `preview://llm-models/${model.filename}`,
+          installed_bytes: model.size_bytes,
+        };
+        previewLlmModels[idx] = updated;
+        return updated;
+      }
+    );
+  },
+  cancelLocalLlmDownload: (modelId: string) =>
+    call<boolean>('cancel_local_llm_download', { modelId }, () => {
+      previewLlmDownloadCancelled.add(modelId);
+      return true;
+    }),
+  importLocalGgufModel: (sourcePath: string) =>
+    call<LocalLlmModelEntry>('import_local_gguf_model', { sourcePath }, () => {
+      const trimmed = sourcePath.trim();
+      if (!trimmed || !trimmed.toLowerCase().endsWith('.gguf')) {
+        throw new Error('Please select a valid .gguf local LLM model file.');
+      }
+      const filename = trimmed.split(/[\\/]/).pop() || 'custom-model.gguf';
+      const id = filename.replace(/\.gguf$/i, '');
+      const imported: LocalLlmModelEntry = {
+        id,
+        filename,
+        display_name: `Imported (${filename})`,
+        quantization: 'Custom',
+        parameter_size: 'Local',
+        size_bytes: 2_500_000_000,
+        ram_required_mb: 3_400,
+        license: 'Local / Custom',
+        recommended: false,
+        installed: true,
+        installed_path: trimmed,
+        installed_bytes: 2_500_000_000,
+        download_url: null,
+        sha256: null,
+        source: 'imported',
+      };
+      const existingIdx = previewLlmModels.findIndex((m) => m.id === id);
+      if (existingIdx >= 0) {
+        previewLlmModels[existingIdx] = imported;
+      } else {
+        previewLlmModels = [...previewLlmModels, imported];
+      }
+      return structuredClone(imported);
+    }),
+  deleteLocalLlmModel: (modelId: string) =>
+    call<boolean>('delete_local_llm_model', { modelId }, () => {
+      const idx = previewLlmModels.findIndex((m) => m.id === modelId);
+      if (idx < 0) return false;
+      if (previewLlmModels[idx].source === 'imported') {
+        previewLlmModels = previewLlmModels.filter((m) => m.id !== modelId);
+      } else {
+        previewLlmModels[idx] = {
+          ...previewLlmModels[idx],
+          installed: false,
+          installed_path: null,
+          installed_bytes: null,
+        };
+      }
+      return true;
+    }),
+  createOfflineProviderPreset: (
+    kind: ProviderKind,
+    baseUrl?: string | null,
+    defaultModel?: string | null
+  ) =>
+    call<ProviderConfig>(
+      'create_offline_provider_preset',
+      {
+        kind,
+        baseUrl: baseUrl ?? null,
+        defaultModel: defaultModel ?? null,
+      },
+      () => {
+        if (!isLocalProviderKind(kind)) {
+          throw new Error(`Provider kind "${kind}" is not a local offline inference engine.`);
+        }
+        const resolvedUrl = (baseUrl?.trim() || defaultBaseUrlForLocalKind(kind)).trim();
+        if (!isLoopbackUrl(resolvedUrl)) {
+          throw new Error(
+            'Strict Offline mode only permits loopback URLs (127.0.0.1 / localhost / [::1]).'
+          );
+        }
+        const id = `local-${kind}`;
+        const label =
+          kind === 'ollama'
+            ? 'Ollama (Local)'
+            : kind === 'lm_studio'
+              ? 'LM Studio (Local)'
+              : 'llama.cpp Server (Local)';
+        const fallbackModel =
+          kind === 'ollama'
+            ? 'qwen2.5:7b-instruct-q4_K_M'
+            : kind === 'lm_studio'
+              ? 'local-model'
+              : 'default';
+        const cfg: ProviderConfig = {
+          id,
+          name: label,
+          kind,
+          enabled: true,
+          base_url: resolvedUrl,
+          default_model: defaultModel?.trim() || fallbackModel,
+          live_model: null,
+          pricing_tier: 'local_free',
+          paid_consent_acknowledged: false,
+          timeout_secs: 60,
+          temperature: 0.4,
+          max_output_tokens: 2048,
+          secret_key_id: `provider_${id}`,
+        };
+        const existingIdx = previewProviders.findIndex((p) => p.id === id);
+        if (existingIdx >= 0) {
+          previewProviders[existingIdx] = cfg;
+        } else {
+          previewProviders = [...previewProviders, cfg];
+        }
+        return structuredClone(cfg);
+      }
+    ),
 };

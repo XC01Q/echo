@@ -38,6 +38,25 @@ pub fn build_http_client(timeout_secs: u64) -> Result<Client> {
         })
 }
 
+/// Build a `reqwest::Client` specifically for local loopback inference servers.
+/// Bypasses all system HTTP proxies (`no_proxy()`) so Strict Offline calls never traverse proxies.
+pub fn build_loopback_http_client(timeout_secs: u64, connect_timeout_ms: u64) -> Result<Client> {
+    gemini_client::ensure_rustls_provider();
+    let clamped = timeout_secs.clamp(1, MAX_REQUEST_TIMEOUT_SECS);
+    Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .connect_timeout(Duration::from_millis(connect_timeout_ms.max(200)))
+        .timeout(Duration::from_secs(clamped))
+        .build()
+        .map_err(|e| EchoError::Internal {
+            message: format!(
+                "Failed to build loopback provider HTTP client: {}",
+                redact_secrets(&e.to_string())
+            ),
+        })
+}
+
 /// Redact both an optional caller-known secret and all standard provider key/header patterns.
 pub fn redact_provider_text(input: &str, secret_hint: Option<&str>) -> String {
     let pre_redacted = if let Some(secret) = secret_hint {

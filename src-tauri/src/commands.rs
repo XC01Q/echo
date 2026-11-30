@@ -8,18 +8,22 @@ use echo_core::{
     AppSettings, AudioCaptureBackend, AudioCaptureConfig, AudioDeviceInfo, AudioFrame,
     AudioProcessInfo, BillingTier, ChatMessage, ChatRole, ConversationTurn,
     DEFAULT_GEMINI_PROVIDER_ID, DEFAULT_GEMINI_SECRET_KEY_ID, DEFAULT_PROVIDER_TIMEOUT_SECS,
-    DEFAULT_STT_ENGINE, DiscoveredModel, EchoError, LiveEvent, LocalSttBackendKind, ModelInfo,
-    OverlaySettings, PricingTier, ProcessingMode, PromptContext, ProviderCapabilities,
-    ProviderConfig, ProviderHealth, ProviderHealthStatus, ProviderKind, ProviderUsageSnapshot,
-    SessionRecord, SessionState, SpeechToTextProvider, StreamingResponse, SystemPromptBuilder,
-    TextGenerationRequest, UsageMetadata, UsageSnapshot, validate_provider_base_url,
-    verified_model_catalog,
+    DEFAULT_STT_ENGINE, DiscoveredModel, EchoError, LiveEvent, LocalLlmEngineStatus,
+    LocalSttBackendKind, ModelInfo, OverlaySettings, PerformancePreset, PricingTier,
+    ProcessingMode, PromptContext, ProviderCapabilities, ProviderConfig, ProviderHealth,
+    ProviderHealthStatus, ProviderKind, ProviderUsageSnapshot, SessionRecord, SessionState,
+    SpeechToTextProvider, StreamingResponse, SystemPromptBuilder, TextGenerationRequest,
+    UsageMetadata, UsageSnapshot, validate_provider_base_url, validate_strict_offline_provider,
+    validate_strict_offline_url, verified_model_catalog,
 };
 use gemini_client::{
     ContentPart, GeminiRestClient, GenerateContentRequest, InlineDataPart, RestContent,
     SecretString,
 };
 use knowledge_base::{DocumentKind, MAX_LOCAL_EXTRACT_BYTES, RemoteFileDeleter};
+use local_llm::{
+    HardwareProfile, LlmModelCatalog, LlmModelManager, LocalLlmModelEntry, MemoryBudgetCheck,
+};
 use local_stt::{ModelManager, ModelStatus, WhisperCliStt, WhisperModelCatalog, WhisperServerStt};
 use quota_manager::is_free_tier_allowed;
 use screen_capture::{CaptureTarget, CaptureTargetKind};
@@ -582,14 +586,52 @@ async fn build_hybrid_stt_provider(
     }
 }
 
-fn enforce_text_query_privacy(settings: &AppSettings) -> echo_core::Result<()> {
+fn enforce_text_query_privacy(
+    settings: &AppSettings,
+    provider: &ProviderConfig,
+) -> echo_core::Result<()> {
     if settings.processing_mode == ProcessingMode::Offline {
-        return Err(EchoError::Configuration {
-            message: "Offline Mode (100% Local STT + Local LLM via Ollama / LM Studio / llama.cpp) is planned for v0.4.0. Please select Cloud Mode or Hybrid Mode in AI Providers."
-                .to_string(),
-        });
+        if settings.offline_settings.strict_offline
+            || !settings.offline_settings.allow_lan_local_endpoints
+        {
+            validate_strict_offline_provider(provider)?;
+        } else if !provider.kind.is_local() {
+            return Err(EchoError::Configuration {
+                message: format!(
+                    "Offline Mode blocks cloud provider '{}' ({}). Select a local Ollama, LM Studio, or llama.cpp provider.",
+                    provider.name,
+                    provider.kind.display_name()
+                ),
+            });
+        }
     }
     Ok(())
+}
+
+fn build_provider_bundle_for_settings(
+    settings: &AppSettings,
+    cfg: ProviderConfig,
+    secret: Option<SecretString>,
+) -> echo_core::Result<ai_providers::ProviderBundle> {
+    if settings.processing_mode == ProcessingMode::Offline
+        && settings.offline_settings.strict_offline
+    {
+        ai_providers::build_strict_offline_provider_bundle(cfg, secret)
+    } else {
+        ai_providers::build_provider_bundle(cfg, secret)
+    }
+}
+
+fn offline_connection_test_block(settings: &AppSettings) -> Option<ConnectionTestResult> {
+    if settings.processing_mode == ProcessingMode::Offline {
+        Some(ConnectionTestResult {
+            ok: false,
+            latency_ms: 0,
+            message: "Cloud connection test disabled in Offline Mode.".to_string(),
+        })
+    } else {
+        None
+    }
 }
 
 fn enforce_screen_capture_privacy(settings: &AppSettings) -> echo_core::Result<()> {
@@ -601,7 +643,7 @@ fn enforce_screen_capture_privacy(settings: &AppSettings) -> echo_core::Result<(
             })
         }
         ProcessingMode::Offline => Err(EchoError::Configuration {
-            message: "Screen capture to cloud providers is disabled in Offline Mode (coming in v0.4.0)."
+            message: "Screen capture to cloud providers is disabled in Offline Mode."
                 .to_string(),
         }),
         _ => Ok(()),
@@ -1014,13 +1056,7 @@ pub async fn start_live_session(
     let settings = state.settings_snapshot();
 
     match settings.processing_mode {
-        ProcessingMode::Offline => {
-            return Err(err_str(EchoError::Configuration {
-                message: "Offline Mode (100% Local STT + Local LLM via Ollama / LM Studio / llama.cpp) is planned for v0.4.0. Please select Cloud Mode or Hybrid Mode in AI Providers."
-                    .to_string(),
-            }));
-        }
-        ProcessingMode::Hybrid => {
+        ProcessingMode::Offline | ProcessingMode::Hybrid => {
             return start_hybrid_session_internal(
                 app,
                 state.clone(),
@@ -1365,9 +1401,34 @@ async fn start_hybrid_session_internal(
     on_event: Channel<LiveEvent>,
     _start_guard: tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<(), String> {
+    let is_offline = settings.processing_mode == ProcessingMode::Offline;
     let llm_cfg = resolve_active_llm_provider(&state, &settings).await?;
+    if is_offline {
+        if settings.offline_settings.strict_offline
+            || !settings.offline_settings.allow_lan_local_endpoints
+        {
+            validate_strict_offline_provider(&llm_cfg).map_err(err_str)?;
+        } else if !llm_cfg.kind.is_local() {
+            return Err(err_str(EchoError::Configuration {
+                message: format!(
+                    "Offline Mode requires a local LLM provider (Ollama, LM Studio, or llama.cpp); '{}' is a cloud provider.",
+                    llm_cfg.name
+                ),
+            }));
+        }
+    }
+
     let llm_model = if !llm_cfg.default_model.trim().is_empty() {
         llm_cfg.default_model.trim().to_string()
+    } else if is_offline {
+        settings
+            .offline_settings
+            .active_llm_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| settings.text_model.clone())
     } else {
         settings.text_model.clone()
     };
@@ -1385,7 +1446,8 @@ async fn start_hybrid_session_internal(
         .filter(|s| !s.trim().is_empty())
         .map(SecretString::new);
 
-    let bundle = ai_providers::build_provider_bundle(llm_cfg.clone(), secret).map_err(err_str)?;
+    let bundle =
+        build_provider_bundle_for_settings(&settings, llm_cfg.clone(), secret).map_err(err_str)?;
     let models_dir = state.resolve_models_dir(&settings);
     let stt = build_hybrid_stt_provider(&settings, &models_dir)
         .await
@@ -1401,10 +1463,16 @@ async fn start_hybrid_session_internal(
 
     let workspace_summary = if let Some(ws_id) = settings.active_workspace_id.clone() {
         let kb = state.kb.clone();
-        tauri::async_runtime::spawn_blocking(move || kb.build_workspace_summary(&ws_id, 3500))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
+        tauri::async_runtime::spawn_blocking(move || {
+            if is_offline {
+                kb.build_offline_workspace_summary(&ws_id, None, 3500)
+            } else {
+                kb.build_workspace_summary(&ws_id, 3500)
+            }
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
     } else {
         None
     };
@@ -1419,7 +1487,11 @@ async fn start_hybrid_session_internal(
         let now_str = time::OffsetDateTime::now_utc()
             .format(fmt)
             .unwrap_or_else(|_| "UTC".to_string());
-        let title = format!("Echo Hybrid Session ({now_str})");
+        let title = if is_offline {
+            format!("Echo Offline Session ({now_str})")
+        } else {
+            format!("Echo Hybrid Session ({now_str})")
+        };
         db.create_session_with_provider(title, mode, model_id, ws_id, Some(provider_id_for_db))
     })
     .await
@@ -1833,8 +1905,9 @@ pub async fn send_text_query(
 
     // Otherwise execute via the active multi-provider LLM adapter
     let settings = state.settings_snapshot();
-    enforce_text_query_privacy(&settings).map_err(err_str)?;
+    let is_offline = settings.processing_mode == ProcessingMode::Offline;
     let cfg = resolve_active_llm_provider(&state, &settings).await?;
+    enforce_text_query_privacy(&settings, &cfg).map_err(err_str)?;
     let model = if !cfg.default_model.trim().is_empty() {
         cfg.default_model.trim().to_string()
     } else {
@@ -1854,14 +1927,22 @@ pub async fn send_text_query(
         .filter(|s| !s.trim().is_empty())
         .map(SecretString::new);
 
-    let bundle = ai_providers::build_provider_bundle(cfg.clone(), secret).map_err(err_str)?;
+    let bundle =
+        build_provider_bundle_for_settings(&settings, cfg.clone(), secret).map_err(err_str)?;
 
     let ws_summary = if let Some(ws_id) = settings.active_workspace_id.clone() {
         let kb = state.kb.clone();
-        tauri::async_runtime::spawn_blocking(move || kb.build_workspace_summary(&ws_id, 3500))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
+        let query_text = trimmed.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if is_offline {
+                kb.build_offline_workspace_summary(&ws_id, Some(&query_text), 3500)
+            } else {
+                kb.build_workspace_summary(&ws_id, 3500)
+            }
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
     } else {
         None
     };
@@ -2146,15 +2227,20 @@ pub async fn delete_workspace(
     workspace_id: String,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    let deleter = state
-        .secrets
-        .load_api_key()
-        .await
-        .ok()
-        .flatten()
-        .map(|k| GeminiRemoteDeleter {
-            api_key: SecretString::new(k),
-        });
+    let is_offline = state.settings_snapshot().processing_mode == ProcessingMode::Offline;
+    let deleter = if is_offline {
+        None
+    } else {
+        state
+            .secrets
+            .load_api_key()
+            .await
+            .ok()
+            .flatten()
+            .map(|k| GeminiRemoteDeleter {
+                api_key: SecretString::new(k),
+            })
+    };
     state
         .kb
         .delete_workspace(
@@ -2270,15 +2356,20 @@ pub async fn delete_document(
     document_id: String,
 ) -> Result<(), String> {
     require_main_window(&window)?;
-    let deleter = state
-        .secrets
-        .load_api_key()
-        .await
-        .ok()
-        .flatten()
-        .map(|k| GeminiRemoteDeleter {
-            api_key: SecretString::new(k),
-        });
+    let is_offline = state.settings_snapshot().processing_mode == ProcessingMode::Offline;
+    let deleter = if is_offline {
+        None
+    } else {
+        state
+            .secrets
+            .load_api_key()
+            .await
+            .ok()
+            .flatten()
+            .map(|k| GeminiRemoteDeleter {
+                api_key: SecretString::new(k),
+            })
+    };
     state
         .kb
         .delete_document(
@@ -2697,6 +2788,10 @@ pub async fn export_diagnostics(
 pub async fn run_connection_test(
     state: State<'_, AppState>,
 ) -> Result<ConnectionTestResult, String> {
+    let settings = state.settings_snapshot();
+    if let Some(blocked) = offline_connection_test_block(&settings) {
+        return Ok(blocked);
+    }
     let check = verify_api_key(state, None).await?;
     Ok(ConnectionTestResult {
         ok: check.valid,
@@ -2925,6 +3020,9 @@ pub async fn test_provider_connection(
     .map_err(|e| format!("DB task failed: {e}"))?
     .map_err(err_str)?;
 
+    let settings = state.settings_snapshot();
+    enforce_text_query_privacy(&settings, &cfg).map_err(err_str)?;
+
     let checked_at = time::OffsetDateTime::now_utc().unix_timestamp();
 
     if is_provider_halted(&state, &cfg) {
@@ -2968,7 +3066,8 @@ pub async fn test_provider_connection(
     };
 
     let started = std::time::Instant::now();
-    let bundle = match ai_providers::build_provider_bundle(
+    let bundle = match build_provider_bundle_for_settings(
+        &settings,
         cfg.clone(),
         raw_key_opt.clone().map(SecretString::new),
     ) {
@@ -3042,6 +3141,9 @@ pub async fn discover_provider_models(
     .map_err(|e| format!("DB task failed: {e}"))?
     .map_err(err_str)?;
 
+    let settings = state.settings_snapshot();
+    enforce_text_query_privacy(&settings, &cfg).map_err(err_str)?;
+
     if is_provider_halted(&state, &cfg) {
         return Err(err_str(EchoError::QuotaExhausted {
             message: format!(
@@ -3067,9 +3169,12 @@ pub async fn discover_provider_models(
         .map_err(err_str)?
         .filter(|k| !k.trim().is_empty());
 
-    let bundle =
-        ai_providers::build_provider_bundle(cfg.clone(), raw_key_opt.map(SecretString::new))
-            .map_err(err_str)?;
+    let bundle = build_provider_bundle_for_settings(
+        &settings,
+        cfg.clone(),
+        raw_key_opt.map(SecretString::new),
+    )
+    .map_err(err_str)?;
 
     let discovery = bundle.discovery.ok_or_else(|| {
         err_str(EchoError::Configuration {
@@ -3619,6 +3724,431 @@ pub async fn test_local_stt(
     }
 }
 
+#[tauri::command]
+pub async fn detect_local_llm_engines() -> Result<Vec<LocalLlmEngineStatus>, String> {
+    Ok(ai_providers::detect_local_llm_engines().await)
+}
+
+#[tauri::command]
+pub async fn get_hardware_profile() -> Result<HardwareProfile, String> {
+    tauri::async_runtime::spawn_blocking(local_llm::detect_hardware_profile)
+        .await
+        .map_err(|e| format!("Hardware detection task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn check_offline_memory_budget(
+    whisper_ram_mb: u64,
+    llm_ram_mb: u64,
+    kv_cache_mb: u64,
+    preset: Option<PerformancePreset>,
+) -> Result<MemoryBudgetCheck, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        local_llm::check_offline_memory_budget(whisper_ram_mb, llm_ram_mb, kv_cache_mb, preset)
+    })
+    .await
+    .map_err(|e| format!("Memory budget check task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn list_local_llm_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<LocalLlmModelEntry>, String> {
+    let settings = state.settings_snapshot();
+    let llm_dir = state.resolve_llm_models_dir(&settings);
+    let db = state.db.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mgr = LlmModelManager::new(llm_dir);
+        let mut entries = mgr.list_models()?;
+        let db_hashes: HashMap<String, Option<String>> = db
+            .list_local_models()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.kind == "llm_gguf")
+            .map(|r| (r.id, r.sha256))
+            .collect();
+        for entry in &mut entries {
+            if entry.sha256.is_none()
+                && let Some(db_sha) = db_hashes.get(&entry.id).cloned().flatten()
+            {
+                entry.sha256 = Some(db_sha);
+            }
+        }
+        Ok::<_, EchoError>(entries)
+    })
+    .await
+    .map_err(|e| format!("Local LLM model listing task failed: {e}"))?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn download_local_llm_model(
+    window: Window,
+    state: State<'_, AppState>,
+    model_id: String,
+    on_progress: Channel<ModelDownloadProgressEvent>,
+) -> Result<LocalLlmModelEntry, String> {
+    require_main_window(&window)?;
+    let spec = LlmModelCatalog::find(&model_id).ok_or_else(|| {
+        err_str(EchoError::Configuration {
+            message: format!("Unknown curated GGUF model ID: '{model_id}'."),
+        })
+    })?;
+
+    let canonical_id = spec.id.clone();
+    let settings = state.settings_snapshot();
+    let llm_dir = state.resolve_llm_models_dir(&settings);
+    let cancel = CancellationToken::new();
+
+    {
+        let mut downloads = state.llm_model_downloads.lock().await;
+        if let Some(prev) = downloads.insert(canonical_id.clone(), cancel.clone()) {
+            prev.cancel();
+        }
+    }
+
+    let _ = on_progress.send(ModelDownloadProgressEvent {
+        model_id: canonical_id.clone(),
+        downloaded_bytes: 0,
+        total_bytes: Some(spec.size_bytes),
+        status: "downloading".to_string(),
+        error: None,
+    });
+
+    let mgr = LlmModelManager::new(llm_dir);
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_downloaded: u64 = 0;
+    let mut last_total: Option<u64> = Some(spec.size_bytes);
+    let progress_channel = on_progress.clone();
+
+    let result = mgr
+        .download_model(
+            &canonical_id,
+            |prog| {
+                last_downloaded = prog.downloaded_bytes;
+                last_total = prog.total_bytes;
+                let now = Instant::now();
+                let is_complete = prog
+                    .total_bytes
+                    .is_some_and(|total| total > 0 && prog.downloaded_bytes >= total);
+                if is_complete || now.duration_since(last_emit) >= Duration::from_millis(100) {
+                    last_emit = now;
+                    let _ = progress_channel.send(ModelDownloadProgressEvent {
+                        model_id: prog.model_id,
+                        downloaded_bytes: prog.downloaded_bytes,
+                        total_bytes: prog.total_bytes,
+                        status: "downloading".to_string(),
+                        error: None,
+                    });
+                }
+            },
+            cancel.clone(),
+        )
+        .await;
+
+    {
+        let mut downloads = state.llm_model_downloads.lock().await;
+        if !cancel.is_cancelled() {
+            downloads.remove(&canonical_id);
+        }
+    }
+
+    match result {
+        Ok(entry) => {
+            let installed_bytes = entry.installed_bytes.unwrap_or(entry.size_bytes);
+            let path_str = entry.installed_path.clone().unwrap_or_default();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+            let db_record = LocalModelRecord {
+                id: entry.id.clone(),
+                kind: "llm_gguf".to_string(),
+                filename: entry.filename.clone(),
+                path: path_str,
+                size_bytes: installed_bytes,
+                sha256: entry.sha256.clone(),
+                license: entry.license.clone(),
+                installed_at: now,
+            };
+            let db = state.db.clone();
+            tauri::async_runtime::spawn_blocking(move || db.upsert_local_model(&db_record))
+                .await
+                .map_err(|e| format!("DB task failed: {e}"))?
+                .map_err(err_str)?;
+
+            let _ = on_progress.send(ModelDownloadProgressEvent {
+                model_id: canonical_id.clone(),
+                downloaded_bytes: installed_bytes,
+                total_bytes: Some(installed_bytes),
+                status: "completed".to_string(),
+                error: None,
+            });
+
+            state.diagnostics.record_event(
+                EventSeverity::Info,
+                ComponentId::Session,
+                format!(
+                    "Downloaded local GGUF LLM model '{}' ({installed_bytes} bytes)",
+                    entry.id
+                ),
+            );
+
+            Ok(entry)
+        }
+        Err(e) => {
+            let clean = redact_secrets(&e.to_string());
+            if cancel.is_cancelled() {
+                let _ = on_progress.send(ModelDownloadProgressEvent {
+                    model_id: canonical_id.clone(),
+                    downloaded_bytes: last_downloaded,
+                    total_bytes: last_total,
+                    status: "cancelled".to_string(),
+                    error: None,
+                });
+                state.diagnostics.record_event(
+                    EventSeverity::Info,
+                    ComponentId::Session,
+                    format!("Cancelled GGUF model download '{canonical_id}'"),
+                );
+            } else {
+                let _ = on_progress.send(ModelDownloadProgressEvent {
+                    model_id: canonical_id.clone(),
+                    downloaded_bytes: last_downloaded,
+                    total_bytes: last_total,
+                    status: "error".to_string(),
+                    error: Some(clean.clone()),
+                });
+                state.diagnostics.record_event(
+                    EventSeverity::Warn,
+                    ComponentId::Session,
+                    format!("Failed GGUF model download '{canonical_id}': {clean}"),
+                );
+            }
+            Err(err_str(e))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_local_llm_download(
+    window: Window,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<bool, String> {
+    require_main_window(&window)?;
+    let trimmed = model_id.trim().to_string();
+    let canonical_id = LlmModelCatalog::find(&trimmed)
+        .map(|s| s.id)
+        .unwrap_or_else(|| trimmed.clone());
+
+    let mut cancelled = false;
+    {
+        let mut downloads = state.llm_model_downloads.lock().await;
+        if let Some(tok) = downloads.remove(&canonical_id) {
+            tok.cancel();
+            cancelled = true;
+        }
+        if trimmed != canonical_id
+            && let Some(tok) = downloads.remove(&trimmed)
+        {
+            tok.cancel();
+            cancelled = true;
+        }
+    }
+
+    if cancelled {
+        state.diagnostics.record_event(
+            EventSeverity::Info,
+            ComponentId::Session,
+            format!("Requested cancellation for GGUF download '{canonical_id}'"),
+        );
+    }
+    Ok(cancelled)
+}
+
+#[tauri::command]
+pub async fn import_local_gguf_model(
+    window: Window,
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<LocalLlmModelEntry, String> {
+    require_main_window(&window)?;
+    let settings = state.settings_snapshot();
+    let llm_dir = state.resolve_llm_models_dir(&settings);
+    let mgr = LlmModelManager::new(llm_dir);
+
+    let entry = mgr
+        .import_local_gguf_model(Path::new(&source_path))
+        .await
+        .map_err(err_str)?;
+
+    let installed_bytes = entry.installed_bytes.unwrap_or(entry.size_bytes);
+    let path_str = entry.installed_path.clone().unwrap_or_default();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    let db_record = LocalModelRecord {
+        id: entry.id.clone(),
+        kind: "llm_gguf".to_string(),
+        filename: entry.filename.clone(),
+        path: path_str,
+        size_bytes: installed_bytes,
+        sha256: entry.sha256.clone(),
+        license: entry.license.clone(),
+        installed_at: now,
+    };
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.upsert_local_model(&db_record))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Session,
+        format!("Imported local GGUF LLM model '{}'", entry.id),
+    );
+    Ok(entry)
+}
+
+#[tauri::command]
+pub async fn delete_local_llm_model(
+    window: Window,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<bool, String> {
+    require_main_window(&window)?;
+    let trimmed = model_id.trim().to_string();
+    let canonical_id = LlmModelCatalog::find(&trimmed)
+        .map(|s| s.id)
+        .unwrap_or_else(|| trimmed.clone());
+
+    {
+        let mut downloads = state.llm_model_downloads.lock().await;
+        if let Some(tok) = downloads.remove(&canonical_id) {
+            tok.cancel();
+        }
+    }
+
+    let settings = state.settings_snapshot();
+    let llm_dir = state.resolve_llm_models_dir(&settings);
+    let mgr = LlmModelManager::new(llm_dir);
+    let deleted = mgr.delete_model(&canonical_id).await.map_err(err_str)?;
+
+    let db = state.db.clone();
+    let id_for_db = canonical_id.clone();
+    tauri::async_runtime::spawn_blocking(move || db.delete_local_model(&id_for_db))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Session,
+        format!("Deleted local GGUF LLM model '{canonical_id}'"),
+    );
+    Ok(deleted)
+}
+
+fn build_offline_preset_config(
+    settings: &AppSettings,
+    kind: ProviderKind,
+    base_url: Option<String>,
+    default_model: Option<String>,
+) -> echo_core::Result<ProviderConfig> {
+    if !kind.is_local() {
+        return Err(EchoError::Configuration {
+            message: format!(
+                "Offline provider preset requires a local engine (Ollama, LM Studio, or llama.cpp Server), not {:?}.",
+                kind
+            ),
+        });
+    }
+
+    let resolved_url = base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| ProviderConfig::default_base_url(kind).map(str::to_string));
+
+    if let Some(ref raw) = resolved_url {
+        if settings.offline_settings.strict_offline
+            || !settings.offline_settings.allow_lan_local_endpoints
+        {
+            validate_strict_offline_url(raw)?;
+        } else {
+            validate_provider_base_url(raw, kind)?;
+        }
+    }
+
+    let resolved_model = default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            settings
+                .offline_settings
+                .active_llm_model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| match kind {
+            ProviderKind::Ollama => "qwen2.5:3b".to_string(),
+            ProviderKind::LmStudio => "local-model".to_string(),
+            ProviderKind::LlamaCppServer => "default".to_string(),
+            _ => "local-model".to_string(),
+        });
+
+    let cfg = ProviderConfig {
+        id: format!("offline-{}", provider_kind_slug(kind)),
+        name: kind.display_name().to_string(),
+        kind,
+        enabled: true,
+        base_url: resolved_url,
+        default_model: resolved_model,
+        live_model: None,
+        pricing_tier: PricingTier::LocalFree,
+        paid_consent_acknowledged: false,
+        timeout_secs: DEFAULT_PROVIDER_TIMEOUT_SECS,
+        temperature: Some(0.4),
+        max_output_tokens: Some(2048),
+        secret_key_id: String::new(),
+    };
+
+    normalize_provider_config(cfg)
+}
+
+#[tauri::command]
+pub async fn create_offline_provider_preset(
+    window: Window,
+    state: State<'_, AppState>,
+    kind: ProviderKind,
+    base_url: Option<String>,
+    default_model: Option<String>,
+) -> Result<ProviderConfig, String> {
+    require_main_window(&window)?;
+    let settings = state.settings_snapshot();
+    let normalized =
+        build_offline_preset_config(&settings, kind, base_url, default_model).map_err(err_str)?;
+
+    let db = state.db.clone();
+    let to_save = normalized.clone();
+    tauri::async_runtime::spawn_blocking(move || db.upsert_provider(&to_save))
+        .await
+        .map_err(|e| format!("DB task failed: {e}"))?
+        .map_err(err_str)?;
+
+    state.diagnostics.record_event(
+        EventSeverity::Info,
+        ComponentId::Session,
+        format!("Configured offline provider preset '{}'", normalized.id),
+    );
+    Ok(normalized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3792,21 +4322,86 @@ mod tests {
     #[test]
     fn standalone_text_query_enforces_offline_mode() {
         let cloud_settings = AppSettings::default();
-        assert!(enforce_text_query_privacy(&cloud_settings).is_ok());
+        let gemini = ProviderConfig::default_gemini(DEFAULT_LIVE_MODEL, DEFAULT_TEXT_MODEL);
+        assert!(enforce_text_query_privacy(&cloud_settings, &gemini).is_ok());
 
         let hybrid_settings = AppSettings {
             processing_mode: ProcessingMode::Hybrid,
             ..Default::default()
         };
-        assert!(enforce_text_query_privacy(&hybrid_settings).is_ok());
+        assert!(enforce_text_query_privacy(&hybrid_settings, &gemini).is_ok());
 
         let offline_settings = AppSettings {
             processing_mode: ProcessingMode::Offline,
             ..Default::default()
         };
-        let err = enforce_text_query_privacy(&offline_settings)
-            .expect_err("Offline mode must block standalone cloud text queries");
+        let err = enforce_text_query_privacy(&offline_settings, &gemini)
+            .expect_err("Offline mode must block cloud text queries");
         assert!(matches!(err, EchoError::Configuration { .. }));
+
+        let local_ollama = ProviderConfig {
+            id: "offline-ollama".to_string(),
+            name: "Ollama (Local)".to_string(),
+            kind: ProviderKind::Ollama,
+            enabled: true,
+            base_url: Some("http://127.0.0.1:11434".to_string()),
+            default_model: "qwen2.5:3b".to_string(),
+            live_model: None,
+            pricing_tier: PricingTier::LocalFree,
+            paid_consent_acknowledged: false,
+            timeout_secs: 30,
+            temperature: None,
+            max_output_tokens: None,
+            secret_key_id: "provider_offline-ollama".to_string(),
+        };
+        assert!(enforce_text_query_privacy(&offline_settings, &local_ollama).is_ok());
+
+        let mut remote_ollama = local_ollama.clone();
+        remote_ollama.base_url = Some("https://ollama.example.com".to_string());
+        assert!(enforce_text_query_privacy(&offline_settings, &remote_ollama).is_err());
+
+        // Strict offline provider bundle builder rejects cloud providers and remote local URLs
+        assert!(build_provider_bundle_for_settings(&offline_settings, gemini, None).is_err());
+        assert!(
+            build_provider_bundle_for_settings(&offline_settings, remote_ollama, None).is_err()
+        );
+        assert!(build_provider_bundle_for_settings(&offline_settings, local_ollama, None).is_ok());
+
+        // Cloud connection test is blocked in Offline Mode
+        assert!(offline_connection_test_block(&cloud_settings).is_none());
+        let blocked = offline_connection_test_block(&offline_settings)
+            .expect("Offline mode must block cloud connection test");
+        assert!(!blocked.ok);
+        assert_eq!(blocked.latency_ms, 0);
+        assert!(blocked.message.contains("disabled in Offline Mode"));
+    }
+
+    #[test]
+    fn create_offline_preset_config_validates_local_only_and_loopback() {
+        let settings = AppSettings::default();
+        let preset = build_offline_preset_config(
+            &settings,
+            ProviderKind::LlamaCppServer,
+            Some("http://127.0.0.1:9931/v1".to_string()),
+            Some("qwen2.5-3b".to_string()),
+        )
+        .expect("loopback llama.cpp preset should succeed");
+        assert_eq!(preset.id, "offline-llama_cpp");
+        assert_eq!(preset.pricing_tier, PricingTier::LocalFree);
+        assert_eq!(preset.default_model, "qwen2.5-3b");
+
+        // Rejects cloud kinds
+        assert!(build_offline_preset_config(&settings, ProviderKind::OpenAi, None, None).is_err());
+        // Rejects non-loopback URL in strict offline mode
+        assert!(
+            build_offline_preset_config(
+                &settings,
+                ProviderKind::Ollama,
+                Some("https://192.168.1.25:11434".to_string()),
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]

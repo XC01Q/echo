@@ -221,6 +221,7 @@ pub fn run() {
                 session_start_lock: Arc::new(AsyncMutex::new(())),
                 audio_test: Arc::new(AsyncMutex::new(None)),
                 model_downloads: Arc::new(AsyncMutex::new(HashMap::new())),
+                llm_model_downloads: Arc::new(AsyncMutex::new(HashMap::new())),
                 latest_live_event_sink: Arc::new(Mutex::new(None)),
                 last_screen_thumb: Arc::new(Mutex::new(None)),
                 is_shutting_down: Arc::new(AtomicBool::new(false)),
@@ -292,6 +293,15 @@ pub fn run() {
             commands::delete_stt_model,
             commands::import_local_stt_model,
             commands::test_local_stt,
+            commands::detect_local_llm_engines,
+            commands::get_hardware_profile,
+            commands::check_offline_memory_budget,
+            commands::list_local_llm_models,
+            commands::download_local_llm_model,
+            commands::cancel_local_llm_download,
+            commands::import_local_gguf_model,
+            commands::delete_local_llm_model,
+            commands::create_offline_provider_preset,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Echo AI Tauri application");

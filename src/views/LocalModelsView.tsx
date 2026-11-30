@@ -33,6 +33,7 @@ import type {
   ModelDownloadStatus,
   VadSettings,
 } from '../types/echo';
+import { OfflineLlmPanel } from '../components/OfflineLlmPanel';
 
 interface LocalModelsViewProps {
   settings: AppSettings;
@@ -62,6 +63,7 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
   const [sttStatus, setSttStatus] = useState<LocalSttStatus | null>(null);
   const [testing, setTesting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeSection, setActiveSection] = useState<'stt' | 'llm'>('stt');
   const cancelIntentRef = useRef<Record<string, 'paused' | 'cancelled'>>({});
 
   const loadModels = async () => {
@@ -269,7 +271,42 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
         </div>
       )}
 
-      {/* Whisper.cpp GGML Model Catalog */}
+      <div className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] pb-3">
+        <button
+          type="button"
+          onClick={() => setActiveSection('stt')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition ${
+            activeSection === 'stt'
+              ? 'bg-indigo-600 text-white border-indigo-500'
+              : 'echo-surface-elevated border-[var(--border-subtle)] hover:border-indigo-500/50'
+          }`}
+        >
+          {t.localModels.tabStt}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('llm')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition ${
+            activeSection === 'llm'
+              ? 'bg-indigo-600 text-white border-indigo-500'
+              : 'echo-surface-elevated border-[var(--border-subtle)] hover:border-indigo-500/50'
+          }`}
+        >
+          {t.localModels.tabLlmHardware}
+        </button>
+      </div>
+
+      {activeSection === 'llm' ? (
+        <OfflineLlmPanel
+          settings={settings}
+          sttModels={models}
+          t={t}
+          onUpdateSettings={onUpdateSettings}
+          onError={setErrorMsg}
+        />
+      ) : (
+        <>
+          {/* Whisper.cpp GGML Model Catalog */}
       <section className="echo-surface border rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -756,6 +793,8 @@ export const LocalModelsView: React.FC<LocalModelsViewProps> = ({
           </label>
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 };

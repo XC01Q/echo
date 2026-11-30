@@ -47,16 +47,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const privacyBadge =
     settings.processing_mode === 'offline'
-      ? t.providers.privacyOfflineBadge
+      ? settings.offline_settings.strict_offline
+        ? t.providers.privacyOfflineBadge
+        : t.providers.offlineLocalBadge
       : settings.processing_mode === 'hybrid'
         ? t.providers.privacyHybridBadge
         : t.providers.privacyCloudBadge;
 
+  const isOffline = settings.processing_mode === 'offline';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold">{t.dashboard.title}</h1>
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold">{t.dashboard.title}</h1>
+            <span
+              className={`text-xs px-2.5 py-0.5 rounded-full border flex items-center gap-1.5 ${
+                isOffline
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : settings.processing_mode === 'hybrid'
+                    ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                    : 'echo-surface-elevated echo-text-muted'
+              }`}
+            >
+              <Shield className="w-3 h-3 text-emerald-400" />
+              {privacyBadge}
+            </span>
+          </div>
           <p className="text-sm echo-text-muted">{t.app.subtitle}</p>
         </div>
         <div className="flex items-center gap-2.5">
@@ -78,17 +96,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <button
-          onClick={() => onNavigate('settings')}
+          onClick={() => onNavigate(isOffline ? 'providers' : 'settings')}
           className="echo-surface border rounded-xl p-4 text-left hover:border-indigo-500/50 transition"
         >
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs echo-text-muted">{t.dashboard.connectionStatus}</span>
-            <KeyRound className={`w-4 h-4 ${keyStatus.configured ? 'text-emerald-400' : 'text-amber-400'}`} />
+            {isOffline ? (
+              <Shield className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <KeyRound className={`w-4 h-4 ${keyStatus.configured ? 'text-emerald-400' : 'text-amber-400'}`} />
+            )}
           </div>
           <div className="font-semibold text-sm">
-            {keyStatus.configured ? t.dashboard.keyConfigured : t.dashboard.keyMissing}
+            {isOffline
+              ? privacyBadge
+              : keyStatus.configured
+                ? t.dashboard.keyConfigured
+                : t.dashboard.keyMissing}
           </div>
-          <div className="text-xs echo-text-muted mt-1">{keyStatus.masked ?? '—'}</div>
+          <div className="text-xs echo-text-muted mt-1">
+            {isOffline ? t.dashboard.offlineNoKeyNeeded : keyStatus.masked ?? '—'}
+          </div>
         </button>
 
         <button
@@ -103,8 +131,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {activeProvider ? activeProvider.config.name : settings.live_model}
           </div>
           <div className="text-xs echo-text-muted mt-1 truncate">
-            {settings.processing_mode === 'hybrid'
-              ? `${sttLabel} (${settings.local_stt.model_id}) → ${activeProvider ? activeProvider.config.default_model : settings.text_model}`
+            {settings.processing_mode === 'hybrid' || isOffline
+              ? `${sttLabel} (${settings.local_stt.model_id}) → ${activeProvider ? activeProvider.config.default_model : settings.offline_settings.active_llm_model_id ?? settings.text_model}`
               : activeProvider
                 ? activeProvider.config.default_model
                 : settings.text_model}

@@ -16,4 +16,6 @@ echo-core.workspace = true
 gemini-client.workspace = true
 ai-providers = { workspace = true, features = ["test-helpers"] }
 local-stt = { workspace = true, features = ["test-helpers"] }
+local-llm.workspace = true
+knowledge-base.workspace = true
 session-manager.workspace = true

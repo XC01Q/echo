@@ -1,0 +1,23 @@
+[package]
+name = "local-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+echo-core.workspace = true
+local-stt.workspace = true
+diagnostics.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+url.workspace = true
+tracing.workspace = true
+sysinfo = "0.40"
+ash = { version = "0.38", default-features = false, features = ["loaded"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+uuid.workspace = true

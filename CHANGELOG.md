@@ -4,6 +4,28 @@ All notable changes to Echo AI will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - Unreleased (Fully Offline AI)
+
+### Added
+- **Hardware Profiling & GGUF Model Manager (`crates/local-llm`):**
+  - Added `detect_hardware_profile` using `sysinfo` + `ash` (`features = ["loaded"]`, zero Vulkan SDK build/runtime dependency) with AMD Radeon 780M / RDNA3 UMA APU detection (`is_amd_radeon_780m_name`) and `Eco`/`Balanced`/`Performance`/`Custom` presets.
+  - Added `check_offline_memory_budget` enforcing combined `Whisper + LLM + KV cache <= 60%` total RAM (`50%` in `Eco`) and `>= 4,096 MB` OS headroom.
+  - Added `LlmModelCatalog` with 7 curated GGUF (`Q4_K_M`, `1.5B`–`8B`) models carrying verified HuggingFace Git-LFS `sha256` digests and exact `size_bytes`, plus resumable HTTPS downloads, disk-space pre-checks, and `GGUF` magic header (`b"GGUF"`) import validation.
+- **Local LLM Engine Detection & Strict Offline Mode (`crates/echo-core`, `crates/ai-providers`, `crates/knowledge-base`, `src-tauri`):**
+  - Added `OfflineAiSettings`, `PerformancePreset`, `LocalLlmEngineStatus`, and `validate_strict_offline_url` / `validate_strict_offline_provider`.
+  - Upgraded `Ollama` (`/api/tags` + `/v1/chat/completions` SSE + `/api/chat` NDJSON fallback), `LmStudio` (`/v1/models` + SSE), and `LlamaCppServer` (`/health` `200`/`503` + `/v1/models` + `9931`/`8080` probe + SSE), plus `detect_local_llm_engines`.
+  - Enabled `ProcessingMode::Offline` end-to-end across `start_live_session` (Local Audio → VAD → Whisper → Local Loopback LLM), `send_text_query`, `build_offline_workspace_summary` (zero external network calls in `knowledge-base`), and `enforce_screen_capture_privacy`.
+  - Added transactional `v4_offline_ai` SQLite migration (`local_models.metadata_json` + index) and 9 Tauri IPC commands (`detect_local_llm_engines`, `get_hardware_profile`, `check_offline_memory_budget`, `list_local_llm_models`, `download_local_llm_model`, `cancel_local_llm_download`, `import_local_gguf_model`, `delete_local_llm_model`, `create_offline_provider_preset`).
+- **Offline Desktop UI & Tests (`src/`, `tests/mock-server`):**
+  - Added `src/components/OfflineLlmPanel.tsx` and integrated Hardware/UMA Budget & GGUF Model Manager into `LocalModelsView`, Local Engine Auto-Detect & 1-Click Setup into `ProvidersView`, and Strict Offline indicators/controls into `DashboardView` and `LiveSessionView` across `EN`/`UK`/`RU`.
+  - Added `tests/mock-server/tests/offline_pipeline_tests.rs` and `src/__tests__/offline.test.ts`.
+- **Documentation & Notices:**
+  - Added [`docs/OFFLINE_MODE.md`](./docs/OFFLINE_MODE.md) and updated [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) (`sysinfo`, `ash`, `llama.cpp`, `Ollama`).
+
+### Security
+- **Strict Offline Loopback & Proxy Boundary:** `build_loopback_http_client` sets `.no_proxy()` and `redirect::Policy::none()`; `ProcessingMode::Offline` rejects all cloud providers and non-loopback URLs across sessions, text queries, KB operations, and screen capture.
+- **GGUF Download/Import & IPC Hardening:** Enforced `https://huggingface.co` / `*.hf.co` allowlist, `16 GiB` download / `32 GiB` import byte caps, `Content-Range` resume checks, `b"GGUF"` header validation, symlink refusal, and `require_main_window(&window)?` on all mutating/download/import/delete/preset Tauri commands.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

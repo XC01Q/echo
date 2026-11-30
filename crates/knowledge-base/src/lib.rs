@@ -622,12 +622,33 @@ impl KnowledgeBaseStore {
     /// Build a bounded workspace summary string suitable for `PromptContext.workspace_summary`.
     /// Never dumps unbounded raw files on every turn.
     pub fn build_workspace_summary(&self, workspace_id: &str, max_chars: usize) -> Result<String> {
+        self.build_summary_internal(workspace_id, None, max_chars, true)
+    }
+
+    /// Build a strictly offline, zero-network workspace summary for `ProcessingMode::Offline`.
+    /// Omits any remote `GeminiFile` URIs and prioritizes locally indexed documents matching `query`.
+    pub fn build_offline_workspace_summary(
+        &self,
+        workspace_id: &str,
+        query: Option<&str>,
+        max_chars: usize,
+    ) -> Result<String> {
+        self.build_summary_internal(workspace_id, query, max_chars, false)
+    }
+
+    fn build_summary_internal(
+        &self,
+        workspace_id: &str,
+        query: Option<&str>,
+        max_chars: usize,
+        include_remote_uris: bool,
+    ) -> Result<String> {
         let ws = self
             .get_workspace(workspace_id)?
             .ok_or_else(|| EchoError::Storage {
                 message: format!("Workspace '{workspace_id}' not found."),
             })?;
-        let docs = self.list_documents(workspace_id)?;
+        let mut docs = self.list_documents(workspace_id)?;
 
         let mut out = String::new();
         out.push_str(&format!("Workspace: {}", ws.name));
@@ -643,6 +664,38 @@ impl KnowledgeBaseStore {
             return Ok(truncate_chars(&out, max_chars));
         }
 
+        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+            let terms: Vec<String> = q
+                .split(|c: char| !c.is_alphanumeric())
+                .map(|t| t.to_ascii_lowercase())
+                .filter(|t| t.len() >= 2)
+                .collect();
+            if !terms.is_empty() {
+                docs.sort_by_key(|doc| {
+                    let hay_title = doc.title.to_ascii_lowercase();
+                    let hay_text = doc
+                        .extracted_text
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let score: usize = terms
+                        .iter()
+                        .map(|t| {
+                            let mut pts = 0;
+                            if hay_title.contains(t) {
+                                pts += 3;
+                            }
+                            if hay_text.contains(t) {
+                                pts += 1;
+                            }
+                            pts
+                        })
+                        .sum();
+                    std::cmp::Reverse(score)
+                });
+            }
+        }
+
         let remaining_budget = max_chars.saturating_sub(out.len());
         let per_doc_excerpt = (remaining_budget / docs.len().max(1)).clamp(80, 600);
 
@@ -656,7 +709,7 @@ impl KnowledgeBaseStore {
                 doc.title,
                 doc.size_bytes
             );
-            if let Some(uri) = &doc.gemini_file_uri {
+            if include_remote_uris && let Some(uri) = &doc.gemini_file_uri {
                 entry.push_str(&format!(" [GeminiFile: {uri}]"));
             }
             if let Some(text) = &doc.extracted_text {
@@ -1656,5 +1709,55 @@ mod tests {
 
         drop(store);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn offline_workspace_summary_omits_gemini_uris_and_ranks_by_local_query() {
+        let store = KnowledgeBaseStore::open_in_memory().unwrap();
+        let ws = store
+            .create_workspace("Offline Docs", Some("Systems".into()), None)
+            .unwrap();
+        let d1 = store
+            .insert_document(
+                &ws.id,
+                "notes.txt",
+                DocumentKind::Txt,
+                None,
+                None,
+                50,
+                Some("General meeting notes about coffee.".into()),
+            )
+            .unwrap();
+        store
+            .set_gemini_file_metadata(
+                &d1.id,
+                "https://generativelanguage.googleapis.com/v1beta/files/remote1",
+                "files/remote1",
+                None,
+            )
+            .unwrap();
+        store
+            .insert_document(
+                &ws.id,
+                "vulkan_guide.md",
+                DocumentKind::Markdown,
+                None,
+                None,
+                120,
+                Some("AMD Radeon 780M Vulkan UMA memory budget and llama.cpp guide.".into()),
+            )
+            .unwrap();
+
+        let summary = store
+            .build_offline_workspace_summary(&ws.id, Some("Radeon 780M Vulkan"), 1500)
+            .unwrap();
+        assert!(!summary.contains("GeminiFile:"));
+        assert!(!summary.contains("generativelanguage.googleapis.com"));
+        let vulkan_pos = summary.find("vulkan_guide.md").unwrap();
+        let notes_pos = summary.find("notes.txt").unwrap();
+        assert!(
+            vulkan_pos < notes_pos,
+            "query-matching document should rank first in offline summary"
+        );
     }
 }
