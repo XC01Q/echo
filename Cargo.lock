@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "ai-providers"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "diagnostics",
@@ -280,7 +280,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "echo-core",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "audio-linux"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "audio-engine",
@@ -304,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "audio-windows"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "audio-engine",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "diagnostics"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "echo-core",
  "serde",
@@ -1303,7 +1303,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "echo-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ai-providers",
  "async-trait",
@@ -1339,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "echo-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "gemini-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "echo-core",
@@ -2776,7 +2776,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "knowledge-base"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "echo-core",
@@ -2955,7 +2955,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local-llm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ash",
  "diagnostics",
@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "local-stt"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "audio-engine",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "mock-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ai-providers",
  "echo-core",
@@ -4060,7 +4060,7 @@ dependencies = [
 
 [[package]]
 name = "quota-manager"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "echo-core",
  "serde",
@@ -4526,7 +4526,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screen-capture"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "echo-core",
  "image",
@@ -4557,7 +4557,7 @@ dependencies = [
 
 [[package]]
 name = "secure-storage"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "echo-core",
@@ -4806,7 +4806,7 @@ dependencies = [
 
 [[package]]
 name = "session-manager"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ai-providers",
  "async-trait",
