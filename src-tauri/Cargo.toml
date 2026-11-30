@@ -1,7 +1,7 @@
 [package]
 name = "echo-ai"
-version = "0.3.0"
-description = "Echo AI — Open-source real-time multimodal desktop assistant with hybrid local Whisper STT and multi-provider AI"
+version = "0.4.0"
+description = "Echo AI — Open-source real-time multimodal desktop assistant with cloud, hybrid, and fully offline local AI"
 edition = "2024"
 license = "MIT"
 
