@@ -14,4 +14,4 @@ async-trait.workspace = true
 audio-engine.workspace = true
 tracing.workspace = true
 wasapi = "0.27"
-windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+windows = { version = "0.101", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
