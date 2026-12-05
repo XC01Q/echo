@@ -13,5 +13,5 @@ async-trait.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 audio-engine.workspace = true
 tracing.workspace = true
-wasapi = "0.27"
+wasapi = "0.28"
 windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
